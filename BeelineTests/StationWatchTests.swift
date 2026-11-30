@@ -52,6 +52,24 @@ struct StationWatchTests {
         #expect(alert.activeWindows(at: saturday.addingTimeInterval(3600), calendar: Self.london).isEmpty)
     }
 
+    /// Mornings at the time, evenings at the station: each time says its own.
+    @Test func eachTimeChoosesHowItComesOn() throws {
+        var alert = Self.commute(startsAtStation: nil)
+        #expect(alert.windows.map(alert.lockScreen(of:)) == [.time, .time], "an older alert's line-wide setting")
+        alert.setLockScreen(.station, at: 1)
+        #expect(alert.windows.map(alert.lockScreen(of:)) == [.time, .station])
+        #expect(alert.windows.map(\.lockScreen) == [.time, .station], "every time says its own once one does")
+        #expect(alert.startsAtStation == nil && alert.liveActivity == true)
+        #expect(StationWatch.stations(for: [alert]) == ["910GPADTLL"], "only the evening's station is watched")
+        alert.setLockScreen(.off, at: 0)
+        alert.setLockScreen(.off, at: 1)
+        #expect(alert.liveActivity == nil, "all off is off")
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(RouteAlert.Wire(alert: Self.commute(startsAtStation: nil)))) as? NSDictionary
+        #expect((sent?["windows"] as? [NSDictionary])?.first?["lockScreen"] == nil, "a time without its own says nothing")
+        let later = try JSONDecoder().decode(RouteAlert.TimeWindow.self, from: Data(#"{"start":60,"end":120,"lockScreen":"sometimes"}"#.utf8))
+        #expect(later.lockScreen == .off, "a newer build's word is off")
+    }
+
     @Test func theServerHearsHowItStarts() throws {
         let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(RouteAlert.Wire(alert: Self.commute()))) as? NSDictionary
         #expect(sent?["startsAtStation"] as? Bool == true)

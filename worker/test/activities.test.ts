@@ -419,3 +419,28 @@ test("starting at the station is only kept for one that shows its trains", () =>
   const [dropped] = validAlerts([{ ...commute, liveActivity: false, startsAtStation: true }]);
   assert.equal(dropped.startsAtStation, undefined);
 });
+
+test("each time says how its trains come on: at the time, at the station, or not at all", async (t) => {
+  // Mornings back at 07:30 start at the time; evenings out at 19:00 start at Redbridge.
+  const mixed: Alert = {
+    ...commute, liveActivity: undefined,
+    windows: [{ start: 19 * 60, end: 20 * 60, lockScreen: "station" }, { start: 7 * 60 + 30, end: 9 * 60 + 30, direction: "back", lockScreen: "time" }],
+  };
+  const device = { token: phone, environment: "sandbox" as const, time_zone: "Europe/London", alerts: JSON.stringify([mixed]), start_token: startToken, started: "{}", state: "{}" };
+  const morning = Date.parse("2026-11-26T07:30:30Z"), evening = Date.parse("2026-11-25T19:00:30Z");
+  assert.equal(dueStarts([device], morning)[0]?.follow.from?.name, "Paddington", "the morning starts at its time");
+  assert.deepEqual(dueStarts([device], evening), [], "the evening waits for the station");
+  assert.equal(dueStarts([{ ...device, at_station: JSON.stringify({ id: "940GZZLURBG", since: evening - 60_000 }) }], evening).length, 1);
+  const off = { ...mixed, windows: [{ ...mixed.windows[1], lockScreen: "off" as const }] };
+  assert.deepEqual(dueStarts([{ ...device, alerts: JSON.stringify([off]) }], morning), [], "off is off");
+
+  t.mock.timers.enable({ apis: ["Date"], now: evening + 60_000 });
+  const { pushes, call } = await setup();
+  assert.equal((await call("PUT", `/v1/devices/${phone}`, mine, { environment: "sandbox", timeZone: "Europe/London", alerts: [mixed], startToken })).status, 200);
+  assert.deepEqual(await (await call("POST", `/v1/devices/${phone}/presence`, mine, { station: "940GZZLURBG", here: true })).json(), { ok: true, started: 1 });
+  assert.equal(pushes[0].body.aps.attributes.stop, "Redbridge");
+
+  // What the server keeps of each time's choice, and of a word it doesn't know.
+  const [kept] = validAlerts([{ ...mixed, windows: [...mixed.windows, { start: 600, end: 660, lockScreen: "sometimes" }] }]);
+  assert.deepEqual(kept.windows.map((w) => w.lockScreen), ["station", "time", "off"]);
+});

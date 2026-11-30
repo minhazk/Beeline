@@ -24,7 +24,13 @@ export interface TimeWindow {
   /** This slot's way, when it differs from the alert's: "to Paddington" mornings, "to Reading"
    * evenings. Absent (older builds) is the alert's `direction`. */
   direction?: Direction;
+  /** How this time's next trains come on the Lock Screen: as it begins ("time"), when the phone
+   * gets to the station ("station"), or not ("off"). Absent (older builds) follows the alert's
+   * `liveActivity` and `startsAtStation`. */
+  lockScreen?: LockScreen;
 }
+
+export type LockScreen = "time" | "station" | "off";
 
 export interface Alert {
   id: string;

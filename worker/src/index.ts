@@ -9,7 +9,7 @@ import { emptyState, runChecks, tflRequests, type Env } from "./checks.ts";
 import { loadLineMaps } from "./linemap.ts";
 import { issuesFor, issuesInRanges, linesToPlace } from "./match.ts";
 import { issuesPush, strikeTestPush, testPush } from "./push.ts";
-import { activeWindows, during, eachWay, travelRanges } from "./schedule.ts";
+import { activeWindows, during, eachWay, lockScreenOf, travelRanges } from "./schedule.ts";
 import { useLocalTfL } from "./tfl.ts";
 import { lineCatalog, lineChecks, stationChecks, TfLUnavailable, validateLines } from "./linechecks.ts";
 import { FOLLOWED_MODES } from "./trains.ts";
@@ -325,8 +325,7 @@ app.post("/v1/devices/:token/presence", async (c) => {
   if (!canPush(c.env) || !row.start_token || (JSON.parse(row.state || "{}") as { revoked?: number }).revoked !== undefined) return c.json({ ok: true, started: 0 });
   let started = 0;
   for (const alert of JSON.parse(row.alerts) as Alert[]) {
-    if (!alert.liveActivity || !alert.startsAtStation) continue;
-    if (!activeWindows(alert, now, row.time_zone).some((w) => stationKey(followFor(alert, w)?.from?.id ?? "") === station)) continue;
+    if (!activeWindows(alert, now, row.time_zone).some((w) => lockScreenOf(alert, w) === "station" && stationKey(followFor(alert, w)?.from?.id ?? "") === station)) continue;
     if ((await startNow(c.env, row, alert, { station, anyTime: false }, now)).started) started++;
   }
   return c.json({ ok: true, started });

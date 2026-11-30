@@ -40,8 +40,25 @@ struct RouteAlert: Codable, Hashable, Identifiable, Sendable {
         return back ? to : from
     }
 
-    /// Shows its next trains when you get to the station, during its times.
-    var startsWhenThere: Bool { liveActivity == true && startsAtStation == true && canStartLiveActivity }
+    /// Shows a time's next trains when you get to the station.
+    var startsWhenThere: Bool { windows.contains { lockScreen(of: $0) == .station } }
+
+    /// How a time's next trains come on the Lock Screen: its own say, else the alert's as builds
+    /// before per-time choices saved it. Off where TfL has no live times to show.
+    func lockScreen(of window: TimeWindow) -> LockScreenStart {
+        guard boardingStation(for: window) != nil else { return .off }
+        return window.lockScreen ?? (liveActivity == true ? (startsAtStation == true ? .station : .time) : .off)
+    }
+
+    /// Sets one time's choice. Every time then says its own, and the old line-wide setting goes
+    /// (`liveActivity` stays on while any time shows trains, for the server's sake).
+    mutating func setLockScreen(_ start: LockScreenStart, at index: Int) {
+        guard windows.indices.contains(index) else { return }
+        let current = windows.map(lockScreen(of:))
+        for i in windows.indices { windows[i].lockScreen = i == index ? start : current[i] }
+        liveActivity = windows.contains { lockScreen(of: $0) != .off } ? true : nil
+        startsAtStation = nil
+    }
 
     /// The times on at `date` on this phone's clock, a time past midnight counted from the day it began.
     func activeWindows(at date: Date, calendar: Calendar = .current) -> [TimeWindow] {
@@ -119,6 +136,20 @@ struct RouteAlert: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
+    /// How a time's next trains come on the Lock Screen.
+    enum LockScreenStart: String, Codable, CaseIterable, Sendable {
+        /// As the time begins.
+        case time
+        /// On getting to the station you board at, during the time (`StationWatch`).
+        case station
+        case off
+
+        /// A word a newer build saved is off, so the alerts still load.
+        init(from decoder: any Decoder) throws {
+            self = LockScreenStart(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .off
+        }
+    }
+
     struct TimeWindow: Codable, Hashable, Sendable {
         /// Minutes after midnight.
         var start: Int
@@ -127,6 +158,9 @@ struct RouteAlert: Codable, Hashable, Identifiable, Sendable {
         /// when it matches the alert's. Nil, as every time saved before this is, follows the alert's
         /// `direction`; it isn't written out.
         var direction: Direction?
+        /// How this time's next trains come on the Lock Screen. Nil, as every time saved before
+        /// this is, follows the alert's `liveActivity` and `startsAtStation`.
+        var lockScreen: LockScreenStart?
     }
 
     /// The way a time is ridden: its own, else the alert's.

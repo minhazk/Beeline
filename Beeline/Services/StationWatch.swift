@@ -4,7 +4,7 @@ import Observation
 import os
 import UIKit
 
-/// Saved lines set to show their next trains when you get to the station (`startsAtStation`):
+/// Saved lines' times set to show their next trains when you get to the station (`.station`):
 /// Beeline watches the stations you board at with iOS's region monitoring, which works with
 /// Beeline closed, and tells the alerts server when it gets to one or leaves it. The server starts
 /// the Live Activity during one of that line's times, or as one begins while you're still there
@@ -69,7 +69,7 @@ final class StationWatch: NSObject, CLLocationManagerDelegate {
     /// At launch, in the background too: iOS wakes Beeline for a watched station, and the monitor
     /// has to be opened again, under the same name, to hear why.
     func resume() {
-        guard defaults.bool(forKey: Self.onKey) || AlertStore.shared.alerts.contains(where: \.startsWhenThere) else { return }
+        guard defaults.bool(forKey: Self.onKey) || !Self.stations(for: AlertStore.shared.alerts).isEmpty else { return }
         update()
     }
 
@@ -133,8 +133,8 @@ final class StationWatch: NSObject, CLLocationManagerDelegate {
     /// by TfL's first id for it, at most 20.
     nonisolated static func stations(for alerts: [RouteAlert]) -> [String] {
         var ids: [String] = []
-        for alert in alerts where alert.startsWhenThere {
-            for window in alert.windows {
+        for alert in alerts {
+            for window in alert.windows where alert.lockScreen(of: window) == .station {
                 if let id = alert.boardingStation(for: window).map(key), !ids.contains(id) { ids.append(id) }
             }
         }
