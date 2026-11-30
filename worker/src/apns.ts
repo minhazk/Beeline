@@ -80,6 +80,90 @@ export async function send(env: ApnsEnv, token: string, environment: Environment
   return { status: response.status, reason, gone, goneSince };
 }
 
+// MARK: Broadcast channels
+
+/** Where a channel's Live Activity updates go, and where channels are made and taken away. Live
+ * Activities the server starts listen on a channel of their own: it needs no token from the
+ * phone, so they're kept up to date even when iOS never wakes Beeline to hand one over. */
+const BROADCAST: Record<Environment, string> = {
+  sandbox: "https://api.sandbox.push.apple.com",
+  production: "https://api.push.apple.com",
+};
+const CHANNELS: Record<Environment, string> = {
+  sandbox: "https://api-manage-broadcast.sandbox.push.apple.com:2195",
+  production: "https://api-manage-broadcast.push.apple.com:2196",
+};
+
+async function bearer(env: ApnsEnv, now: number, memo?: TokenMemo) {
+  const token = memo?.token ?? await providerToken(env, now).catch((error) => { throw new PushSetupError(String(error)); });
+  if (memo) memo.token = token;
+  return token;
+}
+
+async function refused(env: ApnsEnv, response: Response, sealed: string, memo?: TokenMemo): Promise<string | undefined> {
+  const answer = (await response.json().catch(() => ({}))) as { reason?: string };
+  const reason = typeof answer.reason === "string" ? answer.reason : undefined;
+  if (reason === "ExpiredProviderToken" || reason === "InvalidProviderToken") {
+    if (memo) memo.token = undefined;
+    await env.DB.prepare("DELETE FROM meta WHERE key = 'apns_jwt' AND value = ?1").bind(sealed).run();
+  }
+  return reason;
+}
+
+/** A new channel for one Live Activity, keeping its latest update for a phone that's offline (a
+ * train in a tunnel). Its ID, or why there isn't one ("BroadcastFeatureNotEnabled"). */
+export async function createChannel(env: ApnsEnv, environment: Environment, now = Date.now(), memo?: TokenMemo): Promise<{ channel?: string; status: number; reason?: string }> {
+  const { jwt, sealed } = await bearer(env, now, memo);
+  const response = await fetch(`${CHANNELS[environment]}/1/apps/${env.APNS_TOPIC}/channels`, {
+    method: "POST",
+    redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
+    headers: { authorization: `bearer ${jwt}`, "content-type": "application/json" },
+    body: JSON.stringify({ "message-storage-policy": 1, "push-type": "LiveActivity" }),
+  });
+  const channel = response.headers.get("apns-channel-id") ?? undefined;
+  if (response.status === 201 && channel) return { channel, status: 201 };
+  return { status: response.status, reason: await refused(env, response, sealed, memo) };
+}
+
+/** Takes a channel away once its Live Activity has ended. Gone already counts as done. */
+export async function deleteChannel(env: ApnsEnv, environment: Environment, channel: string, now = Date.now(), memo?: TokenMemo): Promise<boolean> {
+  const { jwt, sealed } = await bearer(env, now, memo);
+  const response = await fetch(`${CHANNELS[environment]}/1/apps/${env.APNS_TOPIC}/channels`, {
+    method: "DELETE",
+    redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
+    headers: { authorization: `bearer ${jwt}`, "apns-channel-id": channel },
+  });
+  if (response.status === 204) return true;
+  const reason = await refused(env, response, sealed, memo);
+  return reason === "BadChannelId" || reason === "ChannelNotRegistered";
+}
+
+/** A Live Activity's update or end, to everything listening on its channel. */
+export async function broadcast(env: ApnsEnv, channel: string, environment: Environment, push: Push, now = Date.now(), memo?: TokenMemo): Promise<Sent> {
+  const { jwt, sealed } = await bearer(env, now, memo);
+  const response = await fetch(`${BROADCAST[environment]}/4/broadcasts/apps/${env.APNS_TOPIC}`, {
+    method: "POST",
+    redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
+    headers: {
+      authorization: `bearer ${jwt}`,
+      "apns-channel-id": channel,
+      "apns-push-type": "liveactivity",
+      "apns-priority": String(push.priority),
+      "apns-expiration": String(push.expiration),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(push.payload),
+  });
+  if (response.ok) return { status: response.status, gone: false };
+  const reason = await refused(env, response, sealed, memo);
+  // The channel isn't there any more: nothing listens on it.
+  const gone = response.status === 410 || reason === "BadChannelId" || reason === "ChannelNotRegistered";
+  return { status: response.status, reason, gone };
+}
+
 async function providerToken(env: ApnsEnv, now: number): Promise<{ jwt: string; sealed: string }> {
   if (!env.APNS_KEY || !env.APNS_KEY_ID || !env.APNS_TEAM_ID || !env.APNS_TOPIC) throw new Error("APNs key, key ID, team or topic not set");
   const privateKey = decodePEM(env.APNS_KEY);

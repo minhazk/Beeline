@@ -41,6 +41,10 @@ struct RootView: View {
                         }
                 }
                 .overlay { PaneCovers() }
+                // The Live Activity's tap: the station's board, over everything.
+                .fullScreenCover(item: $router.trainBoard) { link in
+                    TrainBoardView(link: link, appKey: settings.tflKey)
+                }
                 .alert(item: $router.tripNotice) { notice in
                     switch notice.reason {
                     case .arrived:
@@ -75,6 +79,7 @@ struct RootView: View {
                 scene.forgetHomeFix()
             }
             .task { await resumeTrip() }
+            .onOpenURL { router.open($0) }
     }
 
     /// Beeline was closed during Go: back in it, on the same trip, caught up to now.

@@ -78,14 +78,35 @@ connection, and nothing runs on a timer.
 
 **Next trains on the Lock Screen.** A line near you, a departure board, or a journey (Next
 train, beside Go) can put the next three trains from that station on the Lock Screen and in the
-Dynamic Island: a countdown to the next, and each train as a dot on a line from now, so the gaps
-show at a glance, with late ones and cancellations in orange and trouble TfL reports on your stretch. A saved line can start it by itself at its travel times
-(Next trains on Lock Screen in the alert) and take it away when each time ends. With an alerts
-server and a TfL line (Underground, Elizabeth line, Overground, DLR, trams), the server keeps it
-live while Beeline is closed: each minute it asks TfL for that station's trains, keeps the ones
-that call where you get off (by the line's station order, so a Central line train round the
-Hainault loop isn't yours), and pushes only news: a train gone, a new estimate, a cancellation.
-Without a server, or on National Rail, it shows the timetable, refreshed while Beeline is open.
+Dynamic Island, as the platform's board says them: where each is going, which platform, when it
+leaves and in how long, the next one counting down to the second, late ones and cancellations in
+orange. Trouble TfL reports on your stretch is a line under the trains ("Severe delays ·
+Leytonstone – Hainault · Train cancellations"), never in their place. Tap it for the station's
+whole board in Beeline: amber on black like the real one, the trains that go where you get off
+first, then every platform's own board, with where each train is now and TfL's word on the line,
+asked again every 20 seconds.
+
+A saved line can start it by itself (Next trains on Lock Screen in the alert) and take it away
+when each time ends: as each travel time starts, or **when you get to the station** during one
+(Comes on → When I get to the station). Then Beeline watches the stations you board at with iOS's
+region monitoring, Beeline closed or not, and tells the alerts server when it gets to one or
+leaves. The server starts it on getting there during a time, or as a time begins while you're
+already there, once a time, for the rest of that time (45 minutes at least). It needs Location set to Always,
+and only "got to the station" is sent, never where you are. Each saved line gets its own, so a
+commute over two lines shows both. Shortcuts has **Show Next Trains** too, for a saved line, the
+way for the time now or one you pick: put it in an automation ("When I arrive at Paddington",
+"When I leave work") or on a button. It starts whenever it's run, in place of the one showing,
+and without the alerts server Beeline starts it with TfL's times. With an alerts server and a TfL line (Underground, Elizabeth line, Overground, DLR,
+trams), the server keeps it live while Beeline is closed: each minute it asks TfL for that
+station's trains, keeps the ones that call where you get off (by the line's station order, so a
+Central line train round the Hainault loop isn't yours), and pushes them, so whether you leave on
+time or twenty minutes late it shows the trains you can still catch. One the server starts
+listens on a broadcast channel of its own (APNs broadcast push, iOS 18 and later), so it needs
+nothing from the phone and is kept up to date from its first minute; one started in Beeline
+hands the server its push token. The App ID needs **Broadcast Capability** ticked under Push
+Notifications in the developer portal; without it the server falls back to waiting for the
+phone's token. Without a server, or on National Rail, it shows the timetable, refreshed while
+Beeline is open.
 
 **Live buses.** Tap a bus line leaving near you, or "Where are the buses?" on a bus
 ride, and London's buses on that line show on the map, each with how soon it reaches
@@ -124,10 +145,9 @@ again), the title is the line, and the body is a few words, not TfL's paragraph:
 own words are in Beeline, on the alert. The disc is drawn on the phone by a notification
 service extension (`BeelineNotifications`) from what the server sends; a build without the
 Communication Notifications entitlement shows the same words beside the app icon. With Next
-trains on Lock Screen on for that line, its Live Activity turns into a card for the trouble
-during the line's travel times: how bad, your ride as a strip with the troubled stretch broken
-up, and why, with the countdown to the next train kept. It goes back to the trains when the
-trouble clears, and leaves when the travel time ends.
+trains on Lock Screen on for that line, its Live Activity adds the trouble under the trains
+during the line's travel times: how bad, where, and why. The line goes when the trouble clears,
+and the Live Activity leaves when the travel time ends.
 
 **London strikes.** In **Line alerts → View London strikes**, see current and announced transport strikes grouped by month. Tap a date for London times and line reports. The board reads TfL directly, including its published strike calendar and 180 days of planned line notices. You can browse it without saved routes, notification permission or an alerts server.
 

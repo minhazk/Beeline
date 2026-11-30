@@ -20,16 +20,39 @@ struct RouteAlert: Codable, Hashable, Identifiable, Sendable {
     /// Show the next trains on the Lock Screen at these times: the server starts a Live Activity
     /// when each time begins (worker/src/activities.ts). Nil, as alerts saved before it are, is off.
     var liveActivity: Bool?
+    /// With `liveActivity`: start it when you get to the station you board at during one of these
+    /// times (`StationWatch`), not as each time begins. Nil is at the times.
+    var startsAtStation: Bool?
 
     /// Something the server can start a Live Activity for at one of its times: the stretch it
     /// boards first going out (the first), or coming back (the last), has stations, on a line TfL
     /// has live times for. As worker/src/activities.ts `followFor` picks it.
     var canStartLiveActivity: Bool {
-        func follows(_ segment: Segment?) -> Bool {
-            guard let segment else { return false }
-            return segment.from != nil && segment.to != nil && ["tube", "dlr", "elizabeth-line", "overground", "tram"].contains(segment.mode)
+        windows.contains { boardingStation(for: $0) != nil }
+    }
+
+    /// Where you get on at a time: the first stretch's start going out, the last one's end coming
+    /// back, on a line TfL has live times for. As worker/src/activities.ts `followFor` picks it.
+    func boardingStation(for window: TimeWindow) -> Station? {
+        let back = way(of: window) == .back
+        guard let segment = back ? segments.last : segments.first, let from = segment.from, let to = segment.to,
+              ["tube", "dlr", "elizabeth-line", "overground", "tram"].contains(segment.mode) else { return nil }
+        return back ? to : from
+    }
+
+    /// Shows its next trains when you get to the station, during its times.
+    var startsWhenThere: Bool { liveActivity == true && startsAtStation == true && canStartLiveActivity }
+
+    /// The times on at `date` on this phone's clock, a time past midnight counted from the day it began.
+    func activeWindows(at date: Date, calendar: Calendar = .current) -> [TimeWindow] {
+        let parts = calendar.dateComponents([.weekday, .hour, .minute], from: date)
+        let weekday = ((parts.weekday ?? 1) + 5) % 7 + 1, yesterday = weekday == 1 ? 7 : weekday - 1
+        let minutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        return windows.filter { window in
+            window.end > window.start
+                ? days.contains(weekday) && minutes >= window.start && minutes < window.end
+                : (days.contains(weekday) && minutes >= window.start) || (days.contains(yesterday) && minutes < window.end)
         }
-        return windows.contains { follows(way(of: $0) == .back ? segments.last : segments.first) }
     }
 
     enum Direction: String, Codable, CaseIterable, Sendable {

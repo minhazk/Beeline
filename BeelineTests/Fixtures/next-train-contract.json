@@ -13,13 +13,14 @@
       "to": { "id": "940GZZLULVT", "name": "Liverpool Street" },
       "stations": []
     },
-    "ends": 1795641000
+    "ends": 1795641000,
+    "ref": "5f1c9a0e7b3d2c4a6e8f0b1d3c5e7a9f2b4d6c8e0a1f3b5d7c9e1a3f5b7d9c1e"
   },
   "content-state": {
     "trains": [
-      { "at": 1795634274, "cancelled": false },
-      { "at": 1795634664, "cancelled": false, "late": 2 },
-      { "at": 1795634900, "cancelled": true }
+      { "at": 1795634274, "cancelled": false, "to": "West Ruislip", "platform": "1" },
+      { "at": 1795634664, "cancelled": false, "late": 2, "to": "Ealing Broadway", "platform": "1" },
+      { "at": 1795634900, "cancelled": true, "to": "White City", "platform": "1" }
     ],
     "notice": "Severe delays",
     "trouble": { "severity": "delays", "from": "Leytonstone", "to": "Liverpool Street", "cause": "Signal failure at Leytonstone", "span": [0.29, 1] },

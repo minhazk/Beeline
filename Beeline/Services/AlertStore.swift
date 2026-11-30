@@ -16,6 +16,8 @@ final class AlertStore {
         didSet {
             delivery = RouteAlert.Delivery(alerts, strikeAlerts: strikeAlerts)
             save()
+            // Stations to watch for lines that show their trains when you get there.
+            if StationWatch.stations(for: alerts) != StationWatch.stations(for: oldValue) { StationWatch.shared.update() }
         }
     }
     private(set) var delivery: RouteAlert.Delivery
@@ -806,6 +808,45 @@ final class AlertStore {
     /// The most a reply may be: a status for 30 alerts is a few KB.
     nonisolated static let maxResponse = 512 * 1024
 
+    /// What the server said to "show this saved line's trains now".
+    enum StartAnswer: Equatable, Sendable {
+        case started
+        /// Not now, and why: shown already this time, outside its times, TfL not answering.
+        case notNow(String)
+        /// No server, or this phone isn't registered with it: Beeline can only show the timetable.
+        case noServer
+    }
+
+    /// Asks the server to put a saved line's next trains on the Lock Screen now, kept up to date
+    /// from there: on getting to its station (only during its times, once a time) or from Shortcuts
+    /// (`anyTime`). `way` picks the way when it isn't the time's own.
+    func startNextTrains(for alertID: RouteAlert.ID, way: RouteAlert.Direction? = nil, anyTime: Bool) async -> StartAnswer {
+        guard currentServer() != nil, let token = registered, delivery.ready.contains(where: { $0.id == alertID }) else { return .noServer }
+        struct Body: Encodable { var alert: String; var way: String?; var anyTime: Bool }
+        struct Reply: Decodable { var started: Bool?; var reason: String? }
+        do {
+            let body = try JSONEncoder().encode(Body(alert: alertID, way: way.flatMap { $0 == .both ? nil : $0.rawValue }, anyTime: anyTime))
+            guard let data = try await sendToServer("POST", path: "devices/\(token)/activities", body: body) else { return .noServer }
+            let reply = try JSONDecoder().decode(Reply.self, from: data)
+            return reply.started == true ? .started : .notNow(reply.reason ?? "Not now.")
+        } catch AlertError.server(let message, status: let status) where status == 404 || status == 409 {
+            return status == 404 ? .noServer : .notNow(message)
+        } catch {
+            return .notNow((error as? AlertError)?.message ?? "Couldn't reach the alert server.")
+        }
+    }
+
+    /// Tells the server this phone got to one of the stations it watches, or left it; how many
+    /// saved lines' trains that started, or nil when it couldn't be said.
+    func reportStation(_ station: String, here: Bool) async -> Int? {
+        guard currentServer() != nil, let token = registered else { return nil }
+        struct Body: Encodable { var station: String; var here: Bool }
+        struct Reply: Decodable { var started: Int? }
+        guard let body = try? JSONEncoder().encode(Body(station: station, here: here)),
+              let data = try? await sendToServer("POST", path: "devices/\(token)/presence", body: body) else { return nil }
+        return (try? JSONDecoder().decode(Reply.self, from: data))?.started ?? 0
+    }
+
     /// One request to the server in use, for the next-train Live Activity; nil without one.
     @discardableResult
     func sendToServer(_ method: String, path: String, body: Data? = nil) async throws -> Data? {
@@ -881,6 +922,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     /// Also when iOS wakes Beeline in the background for a Live Activity the server started.
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         NextTrains.shared.resume()
+        StationWatch.shared.resume()
         return true
     }
 

@@ -12,6 +12,20 @@ struct AlertEditor: View {
     @State private var showsOptions = false
     /// The alert as it opened, to tell whether it has been edited.
     @State private var original: RouteAlert?
+    private var watch: StationWatch { .shared }
+
+    /// What the Lock Screen option does, said for this alert's stations.
+    private var liveActivityFooter: Text {
+        guard store.isConfigured else { return Text("Comes on by itself at these times. Needs the alerts server.") }
+        guard alert.liveActivity == true, alert.startsAtStation == true else {
+            return Text("Comes on by itself at these times with live departures, and goes when each one ends. Or add Show next trains to a Shortcuts automation.")
+        }
+        let stations = alert.windows.compactMap { alert.boardingStation(for: $0)?.name }.uniqued().formatted(.list(type: .or))
+        let lead = "Comes on when you get to \(stations) during these times, once a time, and goes when the time ends."
+        return watch.canWatch
+            ? Text("\(lead) Beeline watches just those stations, even when it's closed.")
+            : Text("\(lead) Beeline needs Location set to Always to watch them.").foregroundStyle(Theme.warning)
+    }
 
     /// The usual sets of days, one tap each; any other set is tapped out on the days themselves.
     enum Days: String, CaseIterable, Identifiable {
@@ -162,10 +176,19 @@ struct AlertEditor: View {
                     } set: { on in
                         alert.liveActivity = on ? true : nil
                     })
+                    if alert.liveActivity == true {
+                        Picker("Comes on", selection: Binding { alert.startsAtStation == true } set: { alert.startsAtStation = $0 ? true : nil }) {
+                            Text("As each time starts").tag(false)
+                            Text("When I get to the station").tag(true)
+                        }
+                        if alert.startsAtStation == true, !watch.canWatch {
+                            Button(watch.askedAlways ? "Set Location to Always in Settings" : "Allow Location Always", systemImage: "location.fill") {
+                                watch.requestAlways()
+                            }
+                        }
+                    }
                 } footer: {
-                    Text(store.isConfigured
-                         ? "Comes on by itself at these times with live departures, and goes when each one ends."
-                         : "Comes on by itself at these times. Needs the alerts server.")
+                    liveActivityFooter
                 }
             }
 

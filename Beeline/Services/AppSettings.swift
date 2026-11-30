@@ -74,6 +74,12 @@ final class AppSettings {
         if keysPending { loadKeys() }
         return Self.firstNonEmpty(tflKeyOverride, Bundle.main.object(forInfoDictionaryKey: "TfLAppKey") as? String)
     }
+    /// The TfL key in use, for work without the settings at hand (a Live Activity kept fresh as
+    /// Beeline launches): the one pasted in Settings, or the build's own.
+    static var sharedTfLKey: String? {
+        let pasted: String? = if case .value(let v) = Keychain.read("tfl") { v } else { nil }
+        return firstNonEmpty(pasted, Bundle.main.object(forInfoDictionaryKey: "TfLAppKey") as? String)
+    }
     var hasBuiltInGoogleKey: Bool { Self.firstNonEmpty(Bundle.main.object(forInfoDictionaryKey: "GoogleRoutesAPIKey") as? String) != nil }
     var hasBuiltInTfLKey: Bool { Self.firstNonEmpty(Bundle.main.object(forInfoDictionaryKey: "TfLAppKey") as? String) != nil }
 
