@@ -1,6 +1,6 @@
 // The app's alerts, checked before they're stored: shapes and sizes, nothing trusted.
 
-import type { Alert, Environment, Segment, TimeWindow } from "./types.ts";
+import type { Alert, Environment, Segment, TimeWindow, LockScreen } from "./types.ts";
 
 export class Invalid extends Error {}
 
@@ -60,9 +60,12 @@ function window(v: unknown): TimeWindow {
   };
   const start = minute(w.start), end = minute(w.end);
   if (start === end) throw new Invalid("a time can't start and end together");
+  // A word we don't know is off: never a Live Activity nobody asked for.
+  const lockScreen: { lockScreen?: LockScreen } = w.lockScreen === undefined || w.lockScreen === null ? {}
+    : { lockScreen: w.lockScreen === "time" || w.lockScreen === "station" ? w.lockScreen : "off" };
   // Missing stays missing (the alert's way); a word we don't know is both ways.
-  if (w.direction === undefined || w.direction === null) return { start, end };
-  return { start, end, direction: w.direction === "out" || w.direction === "back" ? w.direction : "both" };
+  if (w.direction === undefined || w.direction === null) return { start, end, ...lockScreen };
+  return { start, end, direction: w.direction === "out" || w.direction === "back" ? w.direction : "both", ...lockScreen };
 }
 
 export function alerts(v: unknown): Alert[] {

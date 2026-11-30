@@ -14,17 +14,40 @@ struct AlertEditor: View {
     @State private var original: RouteAlert?
     private var watch: StationWatch { .shared }
 
-    /// What the Lock Screen option does, said for this alert's stations.
-    private var liveActivityFooter: Text {
-        guard store.isConfigured else { return Text("Comes on by itself at these times. Needs the alerts server.") }
-        guard alert.liveActivity == true, alert.startsAtStation == true else {
-            return Text("Comes on by itself at these times with live departures, and goes when each one ends. Or add Show next trains to a Shortcuts automation.")
+    /// Under a time: how its next trains come on the Lock Screen, a tap to change. None where TfL
+    /// has no live times for where it boards.
+    @ViewBuilder
+    private func lockScreenTag(_ index: Int) -> some View {
+        let window = alert.windows[index]
+        if let station = alert.boardingStation(for: window) {
+            let mode = alert.lockScreen(of: window)
+            let start = RouteAlert.clock(window.start)
+            Menu {
+                Picker("Next trains on Lock Screen", selection: Binding { mode } set: { choice in
+                    alert.setLockScreen(choice, at: index)
+                    if choice == .station, !watch.canWatch, !watch.askedAlways { watch.requestAlways() }
+                }) {
+                    Label("When I get to \(station.name)", systemImage: "mappin").tag(RouteAlert.LockScreenStart.station)
+                    Label("At \(start)", systemImage: "clock").tag(RouteAlert.LockScreenStart.time)
+                    Label("Off", systemImage: "lock.slash").tag(RouteAlert.LockScreenStart.off)
+                }
+            } label: {
+                let on = mode != .off
+                HStack(spacing: 5) {
+                    Image(systemName: mode == .station ? "mappin" : mode == .time ? "clock" : "lock.slash")
+                    Text(mode == .station ? "Lock Screen at \(station.name)" : mode == .time ? "Lock Screen at \(start)" : "Lock Screen off")
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(on ? Theme.tint : Color.secondary)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 30)
+                .background(on ? Theme.tint.opacity(0.15) : Color(uiColor: .tertiarySystemFill), in: .capsule)
+                .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(mode == .station ? "Next trains on Lock Screen when you get to \(station.name)" : mode == .time ? "Next trains on Lock Screen at \(start)" : "Next trains on Lock Screen off")
+            .accessibilityHint("Changes how this time's next trains come on the Lock Screen")
         }
-        let stations = alert.windows.compactMap { alert.boardingStation(for: $0)?.name }.uniqued().formatted(.list(type: .or))
-        let lead = "Comes on when you get to \(stations) during these times, once a time, and goes when the time ends."
-        return watch.canWatch
-            ? Text("\(lead) Beeline watches just those stations, even when it's closed.")
-            : Text("\(lead) Beeline needs Location set to Always to watch them.").foregroundStyle(Theme.warning)
     }
 
     /// The usual sets of days, one tap each; any other set is tapped out on the days themselves.
@@ -128,31 +151,34 @@ struct AlertEditor: View {
                         to
                     }
                     .fixedSize()
-                    if alert.ends != nil {
-                        // The way beside the times when it fits, under them when it doesn't, and
-                        // everything stacked at the largest text sizes.
-                        ViewThatFits(in: .horizontal) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if alert.ends != nil {
+                            // The way beside the times when it fits, under them when it doesn't, and
+                            // everything stacked at the largest text sizes.
+                            ViewThatFits(in: .horizontal) {
+                                HStack {
+                                    times
+                                    Spacer(minLength: 8)
+                                    wayMenu(index)
+                                }
+                                VStack(alignment: .leading, spacing: 6) {
+                                    times
+                                    wayMenu(index)
+                                }
+                                VStack(alignment: .leading, spacing: 6) {
+                                    from
+                                    Text("to").foregroundStyle(.secondary)
+                                    to
+                                    wayMenu(index, wraps: true)
+                                }
+                            }
+                        } else {
                             HStack {
                                 times
-                                Spacer(minLength: 8)
-                                wayMenu(index)
-                            }
-                            VStack(alignment: .leading, spacing: 6) {
-                                times
-                                wayMenu(index)
-                            }
-                            VStack(alignment: .leading, spacing: 6) {
-                                from
-                                Text("to").foregroundStyle(.secondary)
-                                to
-                                wayMenu(index, wraps: true)
+                                Spacer(minLength: 0)
                             }
                         }
-                    } else {
-                        HStack {
-                            times
-                            Spacer(minLength: 0)
-                        }
+                        lockScreenTag(index)
                     }
                 }
                 .onDelete { alert.windows.remove(atOffsets: $0) }
@@ -166,29 +192,10 @@ struct AlertEditor: View {
             } footer: {
                 if alert.windows.isEmpty {
                     Text("Add a time you travel.").foregroundStyle(Theme.warning)
-                }
-            }
-
-            if alert.canStartLiveActivity {
-                Section {
-                    Toggle("Next trains on Lock Screen", isOn: Binding {
-                        alert.liveActivity == true
-                    } set: { on in
-                        alert.liveActivity = on ? true : nil
-                    })
-                    if alert.liveActivity == true {
-                        Picker("Comes on", selection: Binding { alert.startsAtStation == true } set: { alert.startsAtStation = $0 ? true : nil }) {
-                            Text("As each time starts").tag(false)
-                            Text("When I get to the station").tag(true)
-                        }
-                        if alert.startsAtStation == true, !watch.canWatch {
-                            Button(watch.askedAlways ? "Set Location to Always in Settings" : "Allow Location Always", systemImage: "location.fill") {
-                                watch.requestAlways()
-                            }
-                        }
-                    }
-                } footer: {
-                    liveActivityFooter
+                } else if alert.startsWhenThere, !watch.canWatch {
+                    Button(watch.askedAlways ? "Set Location to Always in Settings for station starts" : "Allow Location Always for station starts",
+                           systemImage: "location.fill") { watch.requestAlways() }
+                        .font(.footnote.weight(.semibold))
                 }
             }
 

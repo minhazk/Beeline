@@ -16,7 +16,7 @@ import { colourFor, pillName, symbolFor } from "./lines.ts";
 import { keyFor, loadLineMaps, type LineMap } from "./linemap.ts";
 import { issuesFor, sectionStations } from "./match.ts";
 import type { Push } from "./push.ts";
-import { activeWindows, instant, localTime, wayOf } from "./schedule.ts";
+import { activeWindows, instant, localTime, lockScreenOf, wayOf } from "./schedule.ts";
 import { FOLLOWED_MODES, nextTrains, predictions, type Prediction, type Train } from "./trains.ts";
 import type { LineStatus, StationDisruption, TfLAccess } from "./tfl.ts";
 import type { Alert, Environment, Issue, Segment, Severity, TimeWindow } from "./types.ts";
@@ -291,18 +291,18 @@ export function dueStarts(devices: StartRow[], now: number): Due[] {
     const started = startedTimes(device.started);
     if ((JSON.parse(device.state || "{}") as { revoked?: number }).revoked !== undefined) return [];
     return alerts.flatMap((alert) => {
-      if (!alert.liveActivity) return [];
-      // One that starts at the station: as its time begins only when the phone is there already
-      // (getting there later starts it through startNow).
-      const there = alert.startsAtStation ? stationOf(device, now) : undefined;
-      if (alert.startsAtStation && !there) return [];
       for (const window of activeWindows(alert, now, device.time_zone)) {
+        const mode = lockScreenOf(alert, window);
+        if (mode === "off") continue;
         const { from, to } = span(window, now, device.time_zone);
         const occurrence = `${alert.id}@${from}`;
         const follow = followFor(alert, window);
         if (!follow || started[occurrence] !== undefined || to - now < 10 * MINUTE) continue;
-        if (there && stationKey(follow.from!.id) !== there) continue;
-        return [{ device, alert, follow, occurrence, ends: there ? Math.max(to, now + AT_STATION) : to }];
+        // One that starts at the station: as its time begins only when the phone is there already
+        // (getting there later starts it through startNow).
+        const atStation = mode === "station";
+        if (atStation && stationOf(device, now) !== stationKey(follow.from!.id)) continue;
+        return [{ device, alert, follow, occurrence, ends: atStation ? Math.max(to, now + AT_STATION) : to }];
       }
       return [];
     });
@@ -433,10 +433,8 @@ const AT_STATION = 45 * MINUTE;
  * else out. `way` picks between times going different ways that are both on now; `station`, the times that board where the phone is. */
 export async function startNow(env: Env, device: StartRow, alert: Alert, options: { way?: "out" | "back"; station?: string; anyTime: boolean }, now: number):
   Promise<{ status: 200 | 400 | 409 | 503; started: boolean; reason?: string }> {
-  if (!options.anyTime && !(alert.liveActivity && alert.startsAtStation)) {
-    return { status: 409, started: false, reason: "This line isn't set to show its trains when you get to the station" };
-  }
   const windows = activeWindows(alert, now, device.time_zone)
+    .filter((w) => options.anyTime || lockScreenOf(alert, w) === "station")
     .filter((w) => !options.way || (wayOf(alert, w) === "back") === (options.way === "back"))
     .filter((w) => !options.station || stationKey(followFor(alert, w)?.from?.id ?? "") === options.station);
   let follow: Segment | undefined, ends: number, occurrence: string | undefined;
@@ -451,7 +449,7 @@ export async function startNow(env: Env, device: StartRow, alert: Alert, options
     follow = followFor(alert, { start: 0, end: 1, direction: options.way ?? "out" });
     ends = now + 90 * MINUTE;
   } else {
-    return { status: 409, started: false, reason: "Not during one of this line's travel times" };
+    return { status: 409, started: false, reason: "Not during one of this line's travel times set to start at the station" };
   }
   if (!follow) return { status: 400, started: false, reason: "TfL has no live times for this line" };
   const tfl = { key: env.TFL_APP_KEY, ops: tflRequests(env, 3) };

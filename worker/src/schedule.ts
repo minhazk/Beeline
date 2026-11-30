@@ -1,6 +1,6 @@
 // Local time for each phone's time zone, without a date library: Intl knows the zones.
 
-import type { Alert, Direction, TimeWindow } from "./types.ts";
+import type { Alert, Direction, TimeWindow, LockScreen } from "./types.ts";
 
 export interface LocalTime {
   year: number;
@@ -63,6 +63,10 @@ export const isActive = (alert: Alert, ms: number, timeZone: string) => activeWi
 
 /** The way a time is ridden: its own, else the alert's, else both. */
 export const wayOf = (alert: Alert, window?: TimeWindow): Direction => window?.direction ?? alert.direction ?? "both";
+
+/** How a time's next trains come on the Lock Screen: its own say, else the alert's. */
+export const lockScreenOf = (alert: Alert, window: TimeWindow): LockScreen =>
+  window.lockScreen ?? (alert.liveActivity ? (alert.startsAtStation ? "station" : "time") : "off");
 
 /** Several times at once (overlapping, or all of them): one way if they agree, else both. */
 export function together(ways: Direction[]): Direction {
