@@ -3,7 +3,7 @@
 
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { lookup, runActivities, startNow, type StartRow } from "./activities.ts";
+import { followFor, lookup, runActivities, startNow, stationKey, type StartRow } from "./activities.ts";
 import { canPush, send } from "./apns.ts";
 import { emptyState, runChecks, tflRequests, type Env } from "./checks.ts";
 import { loadLineMaps } from "./linemap.ts";
@@ -294,7 +294,42 @@ app.post("/v1/devices/:token/activities", async (c) => {
   const alert = (JSON.parse(row.alerts) as Alert[]).find((a) => a.id === alertId);
   if (!alert) return c.json({ error: "The server doesn't have that saved line. Open Beeline so it can catch up." }, 404);
   const { status: code, ...answer } = await startNow(c.env, row, alert, { way, anyTime: body.anyTime === true }, Date.now());
-  return c.json({ ok: code === 200, ...answer }, code);
+  return c.json(code === 200 ? { ok: true, ...answer } : { error: answer.reason, ...answer }, code);
+});
+
+/** The phone got to one of the stations it watches (`here`), or left it. Saved lines that start
+ * their trains there and are in one of their times now start them; one whose time begins while
+ * the phone is still there starts as it does (dueStarts). Only the station's id is kept. */
+app.post("/v1/devices/:token/presence", async (c) => {
+  const token = valid.deviceToken(c.req.param("token"));
+  const hash = await ownerHash(c);
+  const body = valid.body(await c.req.json().catch(() => ({})));
+  const station = valid.id(body.station, "station");
+  const here = body.here === true;
+  await limitFetches(c);
+  const row = await c.env.DB.prepare(
+    "SELECT token, environment, time_zone, alerts, start_token, started, state, secret_hash, enrollment_hash, at_station FROM devices WHERE token = ?1 AND secret_hash = ?2",
+  ).bind(token, hash).first<StartRow>();
+  if (!row) {
+    await rejectOtherOwner(c.env.DB, token, hash);
+    return c.json({ error: "This phone isn't registered yet" }, 404);
+  }
+  const now = Date.now();
+  if (here) {
+    await c.env.DB.prepare("UPDATE devices SET at_station = ?3 WHERE token = ?1 AND secret_hash = ?2").bind(token, hash, JSON.stringify({ id: station, since: now })).run();
+  } else {
+    // Left: forgotten, unless the phone has since said it's somewhere else.
+    await c.env.DB.prepare("UPDATE devices SET at_station = NULL WHERE token = ?1 AND secret_hash = ?2 AND json_extract(at_station, '$.id') = ?3").bind(token, hash, station).run();
+    return c.json({ ok: true, started: 0 });
+  }
+  if (!canPush(c.env) || !row.start_token || (JSON.parse(row.state || "{}") as { revoked?: number }).revoked !== undefined) return c.json({ ok: true, started: 0 });
+  let started = 0;
+  for (const alert of JSON.parse(row.alerts) as Alert[]) {
+    if (!alert.liveActivity || !alert.startsAtStation) continue;
+    if (!activeWindows(alert, now, row.time_zone).some((w) => stationKey(followFor(alert, w)?.from?.id ?? "") === station)) continue;
+    if ((await startNow(c.env, row, alert, { station, anyTime: false }, now)).started) started++;
+  }
+  return c.json({ ok: true, started });
 });
 
 /** Live Activities one invitation's phone can register to be kept up to date at once; a new one

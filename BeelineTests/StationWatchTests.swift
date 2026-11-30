@@ -41,17 +41,6 @@ struct StationWatchTests {
         #expect(StationWatch.stations(for: [off]).isEmpty, "nor one with the Lock Screen off")
     }
 
-    @Test func gettingThereDuringATimeStartsIt() {
-        let alerts = [Self.commute()]
-        let evening = StationWatch.due(alerts, at: "910GPADTLL", now: Self.monday(17, 42), calendar: Self.london)
-        #expect(evening.map(\.0.id) == ["commute"] && evening.first?.1 == .back)
-        #expect(StationWatch.due(alerts, at: "910GPADTLL", now: Self.monday(17, 20), calendar: Self.london).isEmpty, "before the time")
-        #expect(StationWatch.due(alerts, at: "910GSTFD", now: Self.monday(17, 42), calendar: Self.london).isEmpty, "the morning's station in the evening")
-        #expect(StationWatch.due(alerts, at: "910GSTFD", now: Self.monday(9, 5), calendar: Self.london).first?.1 == .out)
-        let saturday = Self.london.date(byAdding: .day, value: 5, to: Self.monday(17, 42))!
-        #expect(StationWatch.due(alerts, at: "910GPADTLL", now: saturday, calendar: Self.london).isEmpty, "not a travel day")
-    }
-
     @Test func overnightTimesCountFromTheDayTheyBegan() {
         var alert = Self.commute()
         alert.windows = [RouteAlert.TimeWindow(start: 23 * 60, end: 60)]

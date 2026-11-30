@@ -292,6 +292,12 @@ test("at a saved line's travel time the server starts the Live Activity on a cha
   pushes.length = 0;
   assert.deepEqual(await runActivities(env, NOW + 2 * 60_000), { followed: 0, sent: 0, started: 0, ended: 1 });
   assert.equal(pushes[0].body.aps.event, "end");
+  // The channel stays an hour, so a phone in a tunnel at the end still gets it; then it goes.
+  assert.equal(channels.length, 1);
+  await runActivities(env, NOW + 30 * 60_000);
+  assert.equal(channels.length, 1, "not yet");
+  assert.equal(pushes.length, 1, "the end goes once");
+  await runActivities(env, NOW + 63 * 60_000);
   assert.deepEqual(channels.map((c) => [c.method, c.headers["apns-channel-id"]]), [["POST", undefined], ["DELETE", "Y2hhbm5lbA1=="]]);
   assert.equal((await rows("SELECT token FROM activities")).length, 0);
 
@@ -344,9 +350,9 @@ test("one set to start at the station waits for the phone to get there, during i
   assert.deepEqual(await runActivities(env, NOW), { followed: 0, sent: 0, started: 0, ended: 0 }, "not at 19:00 by itself");
 
   // Got to Redbridge at 19:15: on now, until the time ends at 20:00, or 45 minutes on if that's later.
-  const reply = await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "commute" });
+  const reply = await call("POST", `/v1/devices/${phone}/presence`, mine, { station: "940GZZLURBG", here: true });
   assert.equal(reply.status, 200, await reply.clone().text());
-  assert.deepEqual(await reply.json(), { ok: true, started: true });
+  assert.deepEqual(await reply.json(), { ok: true, started: 1 });
   assert.equal(pushes[0].body.aps.event, "start");
   assert.equal(pushes[0].body.aps.attributes.stop, "Redbridge");
   assert.equal(pushes[0].body.aps["input-push-channel"], "Y2hhbm5lbA1==");
@@ -354,17 +360,38 @@ test("one set to start at the station waits for the phone to get there, during i
     [{ device: phone, alert: "commute", ends_at: NOW + 45 * 60_000 }]);
 
   // Through the barriers and back out again: not a second time.
-  const again = await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "commute" });
-  assert.deepEqual(await again.json(), { ok: true, started: false, reason: "Already shown this time" });
+  assert.deepEqual(await (await call("POST", `/v1/devices/${phone}/presence`, mine, { station: "940GZZLURBG", here: true })).json(), { ok: true, started: 0 });
   assert.equal(pushes.length, 1);
-  assert.equal((await call("POST", `/v1/devices/${phone}/activities`, theirs, { alert: "commute" })).status, 403, "only its own install asks");
-  assert.equal((await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "nope" })).status, 404);
+  assert.equal((await call("POST", `/v1/devices/${phone}/presence`, theirs, { station: "940GZZLURBG", here: true })).status, 403, "only its own install says");
+  assert.deepEqual(await (await call("POST", `/v1/devices/${phone}/presence`, mine, { station: "940GZZLUBNK", here: true })).json(), { ok: true, started: 0 }, "not a station it boards at");
 
-  // Outside its times, getting to the station does nothing.
+  // Outside its times, getting to the station starts nothing.
   t.mock.timers.setTime(Date.parse("2026-11-25T21:00:00Z"));
-  const late = await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "commute" });
-  assert.equal(late.status, 409);
+  assert.deepEqual(await (await call("POST", `/v1/devices/${phone}/presence`, mine, { station: "940GZZLURBG", here: true })).json(), { ok: true, started: 0 });
   assert.equal(channels.filter((c) => c.method === "POST").length, 1);
+  assert.equal((await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "commute" })).status, 409);
+});
+
+test("already at the station when its time begins: it starts then, and not once you've left", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-25T18:50:00Z") });
+  const { env, pushes, call } = await setup();
+  const atStation: Alert = { ...commute, startsAtStation: true };
+  assert.equal((await call("PUT", `/v1/devices/${phone}`, mine, { environment: "sandbox", timeZone: "Europe/London", alerts: [atStation], startToken })).status, 200);
+  // At Redbridge from 18:50, ten minutes before the time.
+  assert.deepEqual(await (await call("POST", `/v1/devices/${phone}/presence`, mine, { station: "940GZZLURBG", here: true })).json(), { ok: true, started: 0 });
+  assert.deepEqual(await runActivities(env, Date.parse("2026-11-25T18:59:00Z")), { followed: 0, sent: 0, started: 0, ended: 0 });
+  assert.deepEqual(await runActivities(env, Date.parse("2026-11-25T19:00:30Z")), { followed: 0, sent: 0, started: 1, ended: 0 }, "the time begins with you there");
+  assert.equal(pushes[0].body.aps.attributes.stop, "Redbridge");
+
+  // Another day: left before the time began.
+  const device = { token: phone, environment: "sandbox" as const, time_zone: "Europe/London", alerts: JSON.stringify([atStation]), start_token: startToken, started: "{}", state: "{}" };
+  const at = (id: string, since: number) => JSON.stringify({ id, since });
+  const seven = Date.parse("2026-11-26T19:00:30Z");
+  assert.equal(dueStarts([{ ...device, at_station: at("940GZZLURBG", seven - 60_000) }], seven).length, 1);
+  assert.equal(dueStarts([{ ...device, at_station: null }], seven).length, 0, "left");
+  assert.equal(dueStarts([{ ...device, at_station: at("940GZZLUBNK", seven - 60_000) }], seven).length, 0, "somewhere else");
+  assert.equal(dueStarts([{ ...device, at_station: at("940GZZLURBG", seven - 17 * 3600_000) }], seven).length, 0, "said too long ago");
+  await call("POST", `/v1/devices/${phone}/presence`, mine, { station: "940GZZLURBG", here: false });
 });
 
 test("a Shortcut starts one whenever it's run, the way asked, in place of the one showing", async (t) => {

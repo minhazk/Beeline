@@ -70,10 +70,12 @@ struct TrainBoard: Hashable, Sendable {
 enum TrainBoardProvider {
     /// The trains from `follow`'s station on its line, in the order they leave, the ones gone
     /// more than half a minute ago left out.
+    /// `needsRoute`: fail rather than leave every train's way unknown when the line's routes can't
+    /// be had, for the Lock Screen, which would otherwise show no trains at all.
     @MainActor
-    static func load(_ follow: NextTrainAttributes.Follow, appKey: String?, now: Date = .now) async throws -> TrainBoard {
+    static func load(_ follow: NextTrainAttributes.Follow, appKey: String?, needsRoute: Bool = false, now: Date = .now) async throws -> TrainBoard {
         async let data = HTTP.data(for: URLRequest(url: url(follow, appKey: appKey)))
-        let route = try? await TfLLines.route(follow.line.id)
+        let route: TfLLines.Route? = needsRoute ? try await TfLLines.route(follow.line.id) : try? await TfLLines.route(follow.line.id)
         let trains = try parse(try await data, mode: follow.mode)
         return board(trains, follow: follow, sequences: route?.sequences ?? [], stations: route?.stations.map(\.ids) ?? [], now: now)
     }

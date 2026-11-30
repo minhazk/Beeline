@@ -89,8 +89,9 @@ asked again every 20 seconds.
 A saved line can start it by itself (Next trains on Lock Screen in the alert) and take it away
 when each time ends: as each travel time starts, or **when you get to the station** during one
 (Comes on → When I get to the station). Then Beeline watches the stations you board at with iOS's
-region monitoring, Beeline closed or not, and on getting to one asks the alerts server to start
-it, once a time, for the rest of that time (45 minutes at least). It needs Location set to Always,
+region monitoring, Beeline closed or not, and tells the alerts server when it gets to one or
+leaves. The server starts it on getting there during a time, or as a time begins while you're
+already there, once a time, for the rest of that time (45 minutes at least). It needs Location set to Always,
 and only "got to the station" is sent, never where you are. Each saved line gets its own, so a
 commute over two lines shows both. Shortcuts has **Show Next Trains** too, for a saved line, the
 way for the time now or one you pick: put it in an automation ("When I arrive at Paddington",

@@ -6,8 +6,9 @@ import UIKit
 
 /// Saved lines set to show their next trains when you get to the station (`startsAtStation`):
 /// Beeline watches the stations you board at with iOS's region monitoring, which works with
-/// Beeline closed, and on getting to one during one of that line's times asks the alerts server to
-/// start the Live Activity (one woken in the background can't start it itself). Only those
+/// Beeline closed, and tells the alerts server when it gets to one or leaves it. The server starts
+/// the Live Activity during one of that line's times, or as one begins while you're still there
+/// (one woken in the background can't start it itself). Only those
 /// stations are watched, and only "you're at the station" goes to the server, never where you are.
 /// Needs Location set to Always.
 @MainActor @Observable
@@ -27,8 +28,8 @@ final class StationWatch: NSObject, CLLocationManagerDelegate {
     var canWatch: Bool { authorization == .authorizedAlways }
 
     @ObservationIgnored private let manager = CLLocationManager()
-    @ObservationIgnored private var monitor: CLMonitor?
-    @ObservationIgnored private var listening = false
+    /// The monitor, opened once: two opened under one name at once would leave one unheard.
+    @ObservationIgnored private var opening: Task<CLMonitor, Never>?
     @ObservationIgnored private var updating: Task<Void, Never>?
     @ObservationIgnored private let defaults = UserDefaults.standard
 
@@ -77,14 +78,15 @@ final class StationWatch: NSObject, CLLocationManagerDelegate {
         updating?.cancel()
         updating = Task {
             let wanted = Self.stations(for: AlertStore.shared.alerts)
-            if wanted.isEmpty && !defaults.bool(forKey: Self.onKey) && monitor == nil { return }
+            if wanted.isEmpty && !defaults.bool(forKey: Self.onKey) && opening == nil { return }
             let monitor = await openMonitor()
             var places: [String: Coordinate] = [:]
             for id in wanted {
                 if let coordinate = await coordinate(of: id) { places[id] = coordinate }
             }
             guard !Task.isCancelled else { return }
-            for id in await monitor.identifiers where places[id] == nil {
+            // A station no longer wanted goes; one whose place couldn't be had just now stays.
+            for id in await monitor.identifiers where !wanted.contains(id) {
                 await monitor.remove(id)
             }
             let watched = Set(await monitor.identifiers)
@@ -98,36 +100,31 @@ final class StationWatch: NSObject, CLLocationManagerDelegate {
     }
 
     private func openMonitor() async -> CLMonitor {
-        if let monitor { return monitor }
-        let opened = await CLMonitor("BeelineStations")
-        monitor = opened
-        if !listening {
-            listening = true
+        if let opening { return await opening.value }
+        let task = Task { @MainActor in
+            let opened = await CLMonitor("BeelineStations")
             Task {
                 do {
-                    for try await event in await opened.events where event.state == .satisfied {
-                        await arrived(at: event.identifier)
+                    for try await event in await opened.events where event.state == .satisfied || event.state == .unsatisfied {
+                        await self.report(event.identifier, here: event.state == .satisfied)
                     }
                 } catch {
                     Self.log.error("Station watch stopped: \(String(describing: error), privacy: .public)")
                 }
-                listening = false
             }
+            return opened
         }
-        return opened
+        opening = task
+        return await task.value
     }
 
-    /// Got to a watched station: each saved line boarding there during one of its times now shows
-    /// its trains (the server makes sure it's once a time).
-    private func arrived(at station: String) async {
-        let due = Self.due(AlertStore.shared.alerts, at: station, now: .now)
-        guard !due.isEmpty else { return }
-        let background = UIApplication.shared.beginBackgroundTask(withName: "Next trains at the station")
+    /// Got to a watched station, or left it: the server starts the saved lines boarding there that
+    /// are in one of their times, and one whose time begins while the phone is still there.
+    private func report(_ station: String, here: Bool) async {
+        let background = UIApplication.shared.beginBackgroundTask(withName: "At the station")
         defer { UIApplication.shared.endBackgroundTask(background) }
-        for (alert, way) in due {
-            let answer = await AlertStore.shared.startNextTrains(for: alert.id, way: way, anyTime: false)
-            Self.log.notice("At \(station, privacy: .public): \(String(describing: answer), privacy: .public)")
-        }
+        let started = await AlertStore.shared.reportStation(station, here: here)
+        Self.log.notice("\(here ? "At" : "Left", privacy: .public) \(station, privacy: .public): \(started.map(String.init) ?? "not sent", privacy: .public) started")
     }
 
     // MARK: Which stations
@@ -142,15 +139,6 @@ final class StationWatch: NSObject, CLLocationManagerDelegate {
             }
         }
         return Array(ids.prefix(most))
-    }
-
-    /// The saved lines to show on getting to `station` at `now`, and which way each is going then.
-    nonisolated static func due(_ alerts: [RouteAlert], at station: String, now: Date, calendar: Calendar = .current) -> [(RouteAlert, RouteAlert.Direction)] {
-        alerts.filter(\.startsWhenThere).compactMap { alert in
-            alert.activeWindows(at: now, calendar: calendar)
-                .first { alert.boardingStation(for: $0).map(key) == station }
-                .map { (alert, alert.way(of: $0)) }
-        }
     }
 
     /// TfL's first id for a station: "910GLIVSTLL|910GLIVST" → "910GLIVSTLL".

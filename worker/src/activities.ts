@@ -262,6 +262,8 @@ export function attributesFor(alert: Alert, follow: Segment, ends: number, ref?:
 export interface StartRow {
   token: string;
   environment: Environment;
+  /** The watched station the phone last said it's at: `{"id","since"}`. */
+  at_station?: string | null;
   secret_hash?: string;
   enrollment_hash?: string;
   time_zone: string;
@@ -289,18 +291,36 @@ export function dueStarts(devices: StartRow[], now: number): Due[] {
     const started = startedTimes(device.started);
     if ((JSON.parse(device.state || "{}") as { revoked?: number }).revoked !== undefined) return [];
     return alerts.flatMap((alert) => {
-      // One that starts when you get to the station waits for the phone to say so (startNow).
-      if (!alert.liveActivity || alert.startsAtStation) return [];
+      if (!alert.liveActivity) return [];
+      // One that starts at the station: as its time begins only when the phone is there already
+      // (getting there later starts it through startNow).
+      const there = alert.startsAtStation ? stationOf(device, now) : undefined;
+      if (alert.startsAtStation && !there) return [];
       for (const window of activeWindows(alert, now, device.time_zone)) {
         const { from, to } = span(window, now, device.time_zone);
         const occurrence = `${alert.id}@${from}`;
         const follow = followFor(alert, window);
         if (!follow || started[occurrence] !== undefined || to - now < 10 * MINUTE) continue;
-        return [{ device, alert, follow, occurrence, ends: to }];
+        if (there && stationKey(follow.from!.id) !== there) continue;
+        return [{ device, alert, follow, occurrence, ends: there ? Math.max(to, now + AT_STATION) : to }];
       }
       return [];
     });
   });
+}
+
+/** TfL's first id for a station, as the phone watches it: "910GLIVSTLL|910GLIVST" → "910GLIVSTLL". */
+export const stationKey = (id: string) => id.split("|")[0];
+
+/** How long a phone's word that it's at a station holds without another: a day's work. */
+const AT_STATION_HOLDS = 16 * 60 * MINUTE;
+
+/** The watched station the phone said it's at, if it said so recently enough. */
+export function stationOf(device: Pick<StartRow, "at_station">, now: number): string | undefined {
+  try {
+    const at = JSON.parse(device.at_station || "null") as { id?: unknown; since?: unknown } | null;
+    return at && typeof at.id === "string" && typeof at.since === "number" && now - at.since < AT_STATION_HOLDS ? at.id : undefined;
+  } catch { return undefined; }
 }
 
 const startedTimes = (text: string): Record<string, number> => {
@@ -350,7 +370,10 @@ async function startOne(env: Env, start: Start, state: ContentState, now: number
   let used = 0;
   // A channel of its own, so the server can keep it up to date from the first minute.
   let channel: string | undefined;
-  if (pushes >= 2 && device.secret_hash && device.enrollment_hash && !(await gate.off(device.environment))) {
+  const channels = !!device.secret_hash && !!device.enrollment_hash && !(await gate.off(device.environment));
+  // Without room for the channel too, wait for the next run rather than start one it can't follow.
+  if (channels && pushes < 2) return { used, started: false };
+  if (channels) {
     used++;
     const made = await createChannel(env, device.environment, now, memo).catch((error) => ({ channel: undefined, status: 0, reason: String(error) }));
     channel = made.channel;
@@ -361,7 +384,14 @@ async function startOne(env: Env, start: Start, state: ContentState, now: number
   }
   const ref = channel ? hex(crypto.getRandomValues(new Uint8Array(32))) : undefined;
   used++;
-  const sent = await send(env, device.start_token, device.environment, startPush(attributesFor(start.alert, start.follow, start.ends, ref), state, now, channel), now, memo);
+  let sent: Sent;
+  try {
+    sent = await send(env, device.start_token, device.environment, startPush(attributesFor(start.alert, start.follow, start.ends, ref), state, now, channel), now, memo);
+  } catch (error) {
+    // Not known to have reached Apple: its channel goes, and the next run tries again.
+    if (channel) await deleteChannel(env, device.environment, channel, now, memo).catch(() => false);
+    throw error;
+  }
   if (sent.status !== 200 && channel) await deleteChannel(env, device.environment, channel, now, memo).catch(() => false);
   if (dead(sent)) {
     await env.DB.prepare("UPDATE devices SET start_token = NULL WHERE token = ?1 AND start_token = ?2").bind(device.token, device.start_token).run();
@@ -400,14 +430,15 @@ const AT_STATION = 45 * MINUTE;
  * one of the saved line's travel times set to start that way, once a time, and lasts to the end of
  * that time (45 minutes at least). From a Shortcut (`anyTime`) it starts whenever asked, in place
  * of one showing: during a travel time for that time, otherwise for 90 minutes, the way asked or
- * else out. `way` picks between times going different ways that are both on now. */
-export async function startNow(env: Env, device: StartRow, alert: Alert, options: { way?: "out" | "back"; anyTime: boolean }, now: number):
+ * else out. `way` picks between times going different ways that are both on now; `station`, the times that board where the phone is. */
+export async function startNow(env: Env, device: StartRow, alert: Alert, options: { way?: "out" | "back"; station?: string; anyTime: boolean }, now: number):
   Promise<{ status: 200 | 400 | 409 | 503; started: boolean; reason?: string }> {
   if (!options.anyTime && !(alert.liveActivity && alert.startsAtStation)) {
     return { status: 409, started: false, reason: "This line isn't set to show its trains when you get to the station" };
   }
   const windows = activeWindows(alert, now, device.time_zone)
-    .filter((w) => !options.way || (wayOf(alert, w) === "back") === (options.way === "back"));
+    .filter((w) => !options.way || (wayOf(alert, w) === "back") === (options.way === "back"))
+    .filter((w) => !options.station || stationKey(followFor(alert, w)?.from?.id ?? "") === options.station);
   let follow: Segment | undefined, ends: number, occurrence: string | undefined;
   if (windows.length) {
     const window = windows.find((w) => followFor(alert, w)) ?? windows[0];
@@ -455,6 +486,12 @@ const deliver = (env: Env, row: ActivityRow, push: Push, now: number, memo: Toke
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
+/** A channel row's state once its end has gone out. */
+const ENDED = "ended";
+/** How long a channel stays after its end, so the end, kept as its latest message, reaches a phone
+ * that was offline then. */
+const CHANNEL_KEPT = 60 * MINUTE;
+
 /** Channels APNs won't make (the App ID's Broadcast capability is off): not asked again for an
  * hour, and the old way (a token from the phone) used meanwhile. */
 const NO_CHANNELS = (environment: Environment) => `no_channels:${environment}`;
@@ -485,7 +522,7 @@ async function runActivitiesTurn(env: Env, now: number, result: { followed: numb
   const shift = all.length ? Math.floor(now / MINUTE) % all.length : 0;
   const rows = [...all.slice(shift), ...all.slice(0, shift)];
   const { results: devices } = await env.DB.prepare(
-    "SELECT token, environment, time_zone, alerts, start_token, started, state, secret_hash, enrollment_hash FROM devices WHERE start_token IS NOT NULL",
+    "SELECT token, environment, time_zone, alerts, start_token, started, state, secret_hash, enrollment_hash, at_station FROM devices WHERE start_token IS NOT NULL",
   ).all<StartRow>();
   // Workers Free gives an invocation 50 requests and 50 D1 queries: at most `maxPushes` pushes a
   // run (ends, updates and starts together), the rest the next minute, and TfL what's left.
@@ -500,15 +537,22 @@ async function runActivitiesTurn(env: Env, now: number, result: { followed: numb
       live.push({ ...row, followed: JSON.parse(row.follow) as Segment });
       continue;
     }
-    if (pushes <= (row.channel ? 1 : 0)) continue;
-    pushes -= row.channel ? 2 : 1;
-    // Its time is up: off the Lock Screen, and forgotten whether or not APNs took it.
-    await env.DB.prepare("DELETE FROM activities WHERE token = ?1 AND ends_at = ?2").bind(row.token, row.ends_at).run();
-    try { await deliver(env, row, endPush(parse(row.state), now), now, memo); } catch {}
-    if (row.channel) {
+    // Ended an hour ago, its last message kept for a phone that was offline: the channel goes
+    // now, or is given up on after a day of trying.
+    if (row.channel && row.state === ENDED && now - row.ends_at < CHANNEL_KEPT) continue;
+    if (pushes <= 0) continue;
+    pushes--;
+    if (row.channel && row.state === ENDED) {
       const gone = await deleteChannel(env, row.environment, row.channel, now, memo).catch(() => false);
-      if (!gone) console.error("Live Activity channel left behind");
+      if (gone || now - row.ends_at > 24 * 60 * MINUTE) await env.DB.prepare("DELETE FROM activities WHERE token = ?1").bind(row.token).run();
+      else console.error("Live Activity channel not taken away yet");
+      continue;
     }
+    // Its time is up: off the Lock Screen. A token is forgotten whether or not APNs took it; a
+    // channel is kept a while longer.
+    if (row.channel) await env.DB.prepare("UPDATE activities SET state = ?3 WHERE token = ?1 AND ends_at = ?2").bind(row.token, row.ends_at, ENDED).run();
+    else await env.DB.prepare("DELETE FROM activities WHERE token = ?1 AND ends_at = ?2").bind(row.token, row.ends_at).run();
+    try { await deliver(env, row, endPush(parse(row.state), now), now, memo); } catch {}
     result.ended++;
   }
   if (!live.length && !due.length) return result;

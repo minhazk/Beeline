@@ -836,6 +836,17 @@ final class AlertStore {
         }
     }
 
+    /// Tells the server this phone got to one of the stations it watches, or left it; how many
+    /// saved lines' trains that started, or nil when it couldn't be said.
+    func reportStation(_ station: String, here: Bool) async -> Int? {
+        guard currentServer() != nil, let token = registered else { return nil }
+        struct Body: Encodable { var station: String; var here: Bool }
+        struct Reply: Decodable { var started: Int? }
+        guard let body = try? JSONEncoder().encode(Body(station: station, here: here)),
+              let data = try? await sendToServer("POST", path: "devices/\(token)/presence", body: body) else { return nil }
+        return (try? JSONDecoder().decode(Reply.self, from: data))?.started ?? 0
+    }
+
     /// One request to the server in use, for the next-train Live Activity; nil without one.
     @discardableResult
     func sendToServer(_ method: String, path: String, body: Data? = nil) async throws -> Data? {

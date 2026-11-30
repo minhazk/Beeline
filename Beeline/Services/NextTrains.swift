@@ -236,7 +236,7 @@ final class NextTrains {
         guard let follow = attributes.follow else { return nil }
         return { before in
             let key = await AppSettings.sharedTfLKey
-            let board = try await TrainBoardProvider.load(follow, appKey: key)
+            let board = try await TrainBoardProvider.load(follow, appKey: key, needsRoute: true)
             return TrainBoardProvider.state(board, keeping: before)
         }
     }
@@ -306,7 +306,7 @@ extension NextTrains {
         let (board, alight) = back ? (to, from) : (from, to)
         let follow = NextTrainAttributes.Follow(line: .init(id: segment.line.id, name: segment.line.name), mode: segment.mode,
                                                 from: .init(id: board.id, name: board.name), to: .init(id: alight.id, name: alight.name))
-        let state = try? await TrainBoardProvider.state(TrainBoardProvider.load(follow, appKey: AppSettings.sharedTfLKey), keeping: nil)
+        let state = try? await TrainBoardProvider.state(TrainBoardProvider.load(follow, appKey: AppSettings.sharedTfLKey, needsRoute: true), keeping: nil)
         return Request(key: "alert:\(alert.id)", line: segment.line.name, mode: segment.legMode, color: segment.color, stop: board.name,
                        towards: alight.name, follow: follow, departures: [], state: state, refresh: nil, ends: ends)
     }
