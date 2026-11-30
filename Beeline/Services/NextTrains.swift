@@ -183,12 +183,14 @@ final class NextTrains {
     /// Hands the server the activity's push token and what it follows; shows its answer at once.
     /// A token that replaces an earlier one has the earlier one forgotten there.
     private func register(_ activity: Activity<NextTrainAttributes>, token: String) async {
-        guard let follow = activity.attributes.follow else { return }
-        struct Body: Encodable { var environment: String; var follow: NextTrainAttributes.Follow; var ends: Double }
+        guard let original = activity.attributes.follow else { return }
+        let follow = AlertStore.shared.currentFollow(original, for: activity.attributes.key)
+        struct Body: Encodable { var environment: String; var follow: NextTrainAttributes.Follow; var ends: Double; var alert: String? }
         struct Reply: Decodable { var state: NextTrainAttributes.ContentState?; var pushes: Bool? }
         let id = activity.id
         do {
-            let body = try JSONEncoder().encode(Body(environment: AlertStore.environment, follow: follow, ends: activity.attributes.ends))
+            let body = try JSONEncoder().encode(Body(environment: AlertStore.environment, follow: follow, ends: activity.attributes.ends,
+                alert: activity.attributes.key.hasPrefix("alert:") ? String(activity.attributes.key.dropFirst(6)) : nil))
             guard let data = try await AlertStore.shared.sendToServer("PUT", path: "activities/\(token)", body: body) else { return }
             let reply = try JSONDecoder().decode(Reply.self, from: data)
             if let old = registeredTokens[id], old != token {
@@ -237,7 +239,8 @@ final class NextTrains {
         return { before in
             let key = await AppSettings.sharedTfLKey
             let board = try await TrainBoardProvider.load(follow, appKey: key, needsRoute: true)
-            return TrainBoardProvider.state(board, keeping: before)
+            let destination = await AlertStore.shared.currentFollow(follow, for: attributes.key).destination
+            return TrainBoardProvider.state(board, keeping: before, destination: destination)
         }
     }
 
@@ -301,14 +304,10 @@ extension NextTrains {
     /// alerts server.
     static func request(for alert: RouteAlert, window: RouteAlert.TimeWindow, ends: Date) async -> Request? {
         let back = alert.way(of: window) == .back
-        guard let segment = back ? alert.segments.last : alert.segments.first, let from = segment.from, let to = segment.to,
-              alert.boardingStation(for: window) != nil else { return nil }
-        let (board, alight) = back ? (to, from) : (from, to)
-        let follow = NextTrainAttributes.Follow(line: .init(id: segment.line.id, name: segment.line.name), mode: segment.mode,
-                                                from: .init(id: board.id, name: board.name), to: .init(id: alight.id, name: alight.name))
-        let state = try? await TrainBoardProvider.state(TrainBoardProvider.load(follow, appKey: AppSettings.sharedTfLKey, needsRoute: true), keeping: nil)
-        return Request(key: "alert:\(alert.id)", line: segment.line.name, mode: segment.legMode, color: segment.color, stop: board.name,
-                       towards: alight.name, follow: follow, departures: [], state: state, refresh: nil, ends: ends)
+        guard let segment = back ? alert.segments.last : alert.segments.first, let follow = segment.trainFollow(back: back) else { return nil }
+        let state = try? await TrainBoardProvider.state(TrainBoardProvider.load(follow, appKey: AppSettings.sharedTfLKey, needsRoute: true), keeping: nil, destination: follow.destination)
+        return Request(key: "alert:\(alert.id)", line: segment.line.name, mode: segment.legMode, color: segment.color, stop: follow.from.name,
+                       towards: follow.to.name, follow: follow, departures: [], state: state, refresh: nil, ends: ends)
     }
 
     /// TfL's line and stations for a ride, so the server can follow it; nil for lines TfL has no

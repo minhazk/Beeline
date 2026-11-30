@@ -230,7 +230,8 @@ export function followFor(alert: Alert, window: TimeWindow): Segment | undefined
   const back = wayOf(alert, window) === "back";
   const segment = back ? alert.segments.at(-1) : alert.segments[0];
   if (!segment?.from || !segment.to || !FOLLOWED_MODES.has(segment.mode)) return undefined;
-  return { line: segment.line, mode: segment.mode, from: back ? segment.to : segment.from, to: back ? segment.from : segment.to, stations: [] };
+  const destination = back ? segment.returnDestination : segment.destination;
+  return { ...(destination ? { destination } : {}), line: segment.line, mode: segment.mode, from: back ? segment.to : segment.from, to: back ? segment.from : segment.to, stations: [] };
 }
 
 /** When the time you're in started and ends (ms), today's or, after midnight, yesterday's. */
@@ -465,6 +466,8 @@ interface ActivityRow {
   token: string;
   environment: Environment;
   follow: string;
+  alert: string | null;
+  saved_alerts: string | null;
   ends_at: number;
   state: string;
   /** The broadcast channel of one the server started; null for one the phone registered. */
@@ -514,7 +517,7 @@ export async function runActivities(env: Env, now = Date.now()): Promise<{ follo
 }
 
 async function runActivitiesTurn(env: Env, now: number, result: { followed: number; sent: number; started: number; ended: number }) {
-  const { results: all } = await env.DB.prepare("SELECT token, environment, follow, ends_at, state, channel FROM activities ORDER BY token").all<ActivityRow>();
+  const { results: all } = await env.DB.prepare("SELECT a.token, a.environment, a.follow, a.ends_at, a.state, a.channel, a.alert, d.alerts AS saved_alerts FROM activities a LEFT JOIN devices d ON d.enrollment_hash = a.enrollment_hash AND d.secret_hash = a.secret_hash AND a.alert IS NOT NULL ORDER BY a.token").all<ActivityRow>();
   // A different one first each minute, so when there's more news than one run can push, none
   // waits for good.
   const shift = all.length ? Math.floor(now / MINUTE) % all.length : 0;
@@ -532,7 +535,16 @@ async function runActivitiesTurn(env: Env, now: number, result: { followed: numb
   const live: (ActivityRow & { followed: Segment })[] = [];
   for (const row of rows) {
     if (row.ends_at > now) {
-      live.push({ ...row, followed: JSON.parse(row.follow) as Segment });
+      const followed = JSON.parse(row.follow) as Segment;
+      if (row.alert && row.saved_alerts) {
+        const saved = (JSON.parse(row.saved_alerts) as Alert[]).find(a => a.id === row.alert);
+        if (saved) {
+          const ride = (["out", "back"] as const).map(direction => followFor(saved, { start: 0, end: 1, direction }))
+            .find(f => f && f.line.id === followed.line.id && f.from?.id === followed.from?.id && f.to?.id === followed.to?.id);
+          if (ride) followed.destination = ride.destination;
+        }
+      }
+      live.push({ ...row, followed });
       continue;
     }
     // Ended an hour ago, its last message kept for a phone that was offline: the channel goes

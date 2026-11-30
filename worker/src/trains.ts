@@ -60,7 +60,7 @@ export function placeName(s: unknown): string | undefined {
   if (typeof s !== "string") return undefined;
   const name = s.replace(/\s+(Underground|Rail|DLR|Tram|Overground)?\s*Station$/i, "").replace(/\s*\(London\)$/i, "").replace(/\s+/g, " ").trim();
   if (!name || /check front of train/i.test(name)) return undefined;
-  return name.length > 32 ? `${name.slice(0, 31).trimEnd()}…` : name;
+  return name;
 }
 
 /** "Outer Rail - Platform 1" → "1"; "Platform B" → "B". Nothing for one TfL doesn't know. */
@@ -122,14 +122,17 @@ export function nextTrains(predictions: Prediction[], follow: Segment, map: Line
   const platforms = new Set(known.map((p) => p.platform).filter(Boolean));
   const ours = [...known, ...unsure.filter((p) => p.platform && platforms.has(p.platform))].sort((a, b) => a.at - b.at);
   const trains: Train[] = [], kept: Prediction[] = [];
+  const wanted = follow.destination?.toLowerCase();
   for (const p of ours) {
+    const sign = p.name?.toLowerCase();
+    if (wanted && sign !== wanted && (wanted.includes(" via ") || !sign?.startsWith(wanted + " via "))) continue;
     // Predictions sometimes list one train twice, under two vehicle ids: the same end, platform
     // and timetabled time within half a minute is one train.
     if (kept.some((k) => k.destination === p.destination && k.platform === p.platform && k.scheduled === p.scheduled && Math.abs(k.at - p.at) < 30_000)) continue;
     kept.push(p);
     const late = p.scheduled !== undefined && !p.cancelled ? Math.round((p.at - p.scheduled) / 60_000) : 0;
     const platform = platformName(p.platform);
-    trains.push({ at: Math.round(p.at / 1000), cancelled: p.cancelled, ...(late >= 1 ? { late } : {}), ...(p.name ? { to: p.name } : {}), ...(platform ? { platform } : {}) });
+    trains.push({ at: Math.round(p.at / 1000), cancelled: p.cancelled, ...(late >= 1 ? { late } : {}), ...(p.name ? { to: p.name.length > 32 ? p.name.slice(0, 31).trimEnd() + "…" : p.name } : {}), ...(platform ? { platform } : {}) });
     if (trains.length >= count) break;
   }
   return trains;

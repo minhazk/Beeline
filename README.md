@@ -86,6 +86,11 @@ whole board in Beeline: amber on black like the real one, the trains that go whe
 first, then every platform's own board, with where each train is now and TfL's word on the line,
 asked again every 20 seconds.
 
+Tap a saved stretch under **Your lines** to choose its train destination for each boarding direction.
+Choose **Shenfield**, for example, or narrow Hainault trains to **Hainault via Newbury Park**.
+The Lock Screen and **My trains** use that choice. **Full board** shows every platform.
+On Home, **Find nearby departures** starts nearby lookups and **Hide** stops them.
+
 A saved line can start it by itself and take it away when each time ends. Each travel time has
 its own Lock Screen tag under it: **at the time** (as it starts), **at the station** (when you get
 to where that time boards), or **off**. So mornings can come on at 08:35 and evenings when you

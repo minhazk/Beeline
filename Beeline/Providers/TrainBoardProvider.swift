@@ -53,6 +53,14 @@ struct TrainBoard: Hashable, Sendable {
         return trains.filter { $0.callsThere == true || ($0.callsThere == nil && platforms.contains($0.platformName)) }
     }
 
+    func matching(_ destination: String?) -> [Train] {
+        guard let wanted = destination?.lowercased() else { return yours }
+        return yours.filter {
+            let sign = $0.destination.lowercased()
+            return sign == wanted || (!wanted.contains(" via ") && sign.hasPrefix(wanted + " via "))
+        }
+    }
+
     /// Every train, by platform, as each platform's board shows them; the platform with the soonest
     /// of yours first.
     var platforms: [(name: String, trains: [Train])] {
@@ -179,8 +187,8 @@ enum TrainBoardProvider {
     }
 
     /// What the Live Activity shows of a board: your next four, with the trouble it had before.
-    nonisolated static func state(_ board: TrainBoard, keeping before: NextTrainAttributes.ContentState?) -> NextTrainAttributes.ContentState {
-        let trains = board.yours.prefix(4).map { train in
+    nonisolated static func state(_ board: TrainBoard, keeping before: NextTrainAttributes.ContentState?, destination: String? = nil) -> NextTrainAttributes.ContentState {
+        let trains = board.matching(destination).prefix(4).map { train in
             NextTrainAttributes.ContentState.Train(at: train.expected.timeIntervalSince1970.rounded(), cancelled: train.cancelled, late: train.late,
                                                    to: train.destination, platform: train.platform)
         }

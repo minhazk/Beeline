@@ -101,6 +101,7 @@ struct NextTrainAttributes: ActivityAttributes {
         var mode: String
         var from: Station
         var to: Station
+        var destination: String?
     }
 
     /// What started it, so the same thing isn't followed twice: "alert:…", "line:…", "leg:…".
@@ -125,7 +126,9 @@ struct NextTrainAttributes: ActivityAttributes {
 
     /// Beeline's board for this station and line (`beeline://trains?…`), which a tap opens. Nil
     /// without TfL's ids for it.
-    var boardURL: URL? { follow.flatMap { TrainBoardLink(follow: $0, line: line, color: color).url } }
+    var boardURL: URL? { follow.flatMap {
+        TrainBoardLink(follow: $0, line: line, color: color, alertID: key.hasPrefix("alert:") ? String(key.dropFirst(6)) : nil).url
+    } }
 }
 
 /// What the Live Activity's tap asks Beeline to open: one station's trains on one TfL line, and
@@ -137,6 +140,8 @@ struct TrainBoardLink: Hashable, Sendable, Identifiable {
     var line: String
     /// Hex.
     var color: String?
+
+    var alertID: String?
 
     var id: String { "\(follow.line.id)|\(follow.from.id)|\(follow.to.id)" }
 
@@ -152,10 +157,13 @@ struct TrainBoardLink: Hashable, Sendable, Identifiable {
             URLQueryItem(name: "from", value: follow.from.id), URLQueryItem(name: "fromName", value: follow.from.name),
             URLQueryItem(name: "to", value: follow.to.id), URLQueryItem(name: "toName", value: follow.to.name),
         ] + (color.map { [URLQueryItem(name: "color", value: $0)] } ?? [])
+        if let destination = follow.destination { components.queryItems?.append(.init(name: "destination", value: destination)) }
+        if let alertID { components.queryItems?.append(.init(name: "alert", value: alertID)) }
         return components.url
     }
 
-    init(follow: NextTrainAttributes.Follow, line: String, color: String?) {
+    init(follow: NextTrainAttributes.Follow, line: String, color: String?, alertID: String? = nil) {
+        self.alertID = alertID
         (self.follow, self.line, self.color) = (follow, line, color)
     }
 
@@ -174,7 +182,7 @@ struct TrainBoardLink: Hashable, Sendable, Identifiable {
               let from = value("from"), from.wholeMatch(of: stop) != nil, let to = value("to"), to.wholeMatch(of: stop) != nil,
               let lineName = name("lineName"), let fromName = name("fromName"), let toName = name("toName") else { return nil }
         let color = value("color").flatMap { $0.wholeMatch(of: /^[0-9A-Fa-f]{6}$/) != nil ? $0 : nil }
-        self.init(follow: .init(line: .init(id: line, name: lineName), mode: mode, from: .init(id: from, name: fromName), to: .init(id: to, name: toName)),
-                  line: name("pill") ?? lineName, color: color)
+        self.init(follow: .init(line: .init(id: line, name: lineName), mode: mode, from: .init(id: from, name: fromName), to: .init(id: to, name: toName), destination: name("destination")),
+                  line: name("pill") ?? lineName, color: color, alertID: name("alert"))
     }
 }

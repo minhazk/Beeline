@@ -15,6 +15,8 @@ export interface Segment {
   mode: string; // TfL mode name: tube, dlr, elizabeth-line, overground, tram, national-rail
   from?: Station; // absent for the whole line
   to?: Station;
+  destination?: string;
+  returnDestination?: string;
   stations: string[]; // station ids (same form) from `from` to `to` in order; empty for the whole line
 }
 

@@ -431,6 +431,15 @@ final class AlertStore {
 
     // MARK: Editing
 
+    func currentFollow(_ follow: NextTrainAttributes.Follow, for key: String) -> NextTrainAttributes.Follow {
+        guard key.hasPrefix("alert:"), let alert = alerts.first(where: { $0.id == String(key.dropFirst(6)) }) else { return follow }
+        for back in [false, true] {
+            if let saved = (back ? alert.segments.last : alert.segments.first)?.trainFollow(back: back),
+               saved.line.id == follow.line.id, saved.from.id == follow.from.id, saved.to.id == follow.to.id { return saved }
+        }
+        return follow
+    }
+
     func saveProblem(for alert: RouteAlert) -> String? {
         if !alerts.contains(where: { $0.id == alert.id }) && !canAddWatch { return "Remove a watch before adding another. The limit is 30." }
         // An edit must leave room for all the other watches that are already being delivered.

@@ -77,3 +77,13 @@ test("each train says where it's going and from which platform, as the station's
   assert.equal(platformName("Westbound - Platform Unknown"), undefined);
   assert.equal(platformName("Platform TBC"), undefined);
 });
+
+test("destination selection runs before the limit and distinguishes a terminus from a via station", () => {
+  const follow = ride("central", "Central", "tube", ["940GZZLUSTD", "Stratford"], ["940GZZLUGTH", "Gants Hill"]);
+  const signs = ["Woodford via Hainault", "Hainault", "Hainault via Newbury Park"];
+  const board = signs.map((name, i) => ({ name, at: NOW + (i + 1) * 60_000, cancelled: false, destination: "940GZZLUHLT", platform: "Platform 3" }));
+  const filtered = (destination: string) => nextTrains(board, { ...follow, destination }, central, NOW, 1).map(t => t.to);
+  assert.deepEqual(filtered("Hainault"), ["Hainault"]);
+  assert.deepEqual(filtered("Hainault via Newbury Park"), ["Hainault via Newbury Park"]);
+  assert.deepEqual(filtered("Epping"), []);
+});
