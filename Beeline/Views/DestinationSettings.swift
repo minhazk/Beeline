@@ -2,7 +2,11 @@ import SwiftUI
 
 /// Preferences belong to the stretch and boarding direction, so the return journey can follow a different terminus.
 struct DestinationSettings: View {
-    let alertID: String
+    enum Source {
+        case saved(String)
+        case draft(Binding<RouteAlert>, back: Bool)
+    }
+    let source: Source
     @Environment(AlertStore.self) private var alerts
     @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
@@ -14,15 +18,29 @@ struct DestinationSettings: View {
     @State private var problem: String?
     @State private var boardLink: TrainBoardLink?
 
-    private var alert: RouteAlert? { alerts.alerts.first { $0.id == alertID } }
-    private var segment: RouteAlert.Segment? { back ? alert?.segments.last : alert?.segments.first }
-    private var follow: NextTrainAttributes.Follow? { segment?.trainFollow(back: back) }
+    private var alert: RouteAlert? {
+        switch source {
+        case .saved(let id): alerts.alerts.first { $0.id == id }
+        case .draft(let binding, _): binding.wrappedValue
+        }
+    }
+    private var savedID: String? {
+        if case .saved(let id) = source { return id }
+        return nil
+    }
+
+    private var editingBack: Bool {
+        if case .draft(_, let direction) = source { return direction }
+        return back
+    }
+    private var segment: RouteAlert.Segment? { editingBack ? alert?.segments.last : alert?.segments.first }
+    private var follow: NextTrainAttributes.Follow? { segment?.trainFollow(back: editingBack) }
 
     var body: some View {
         NavigationStack {
             List {
                 if let alert, let segment, let follow {
-                    if let out = alert.segments.first?.trainFollow(back: false), let inbound = alert.segments.last?.trainFollow(back: true) {
+                    if case .saved = source, let out = alert.segments.first?.trainFollow(back: false), let inbound = alert.segments.last?.trainFollow(back: true) {
                         Picker("Boarding at", selection: $back) {
                             Text(out.from.name).tag(false)
                             Text(inbound.from.name).tag(true)
@@ -38,7 +56,7 @@ struct DestinationSettings: View {
                     }
                     Section("Lock Screen preview") {
                         if let board {
-                            let attr = NextTrainAttributes(key: "alert:\(alertID)", line: LinePill.shortName(segment.line.name),
+                            let attr = NextTrainAttributes(key: "alert:\(alert.id)", line: LinePill.shortName(segment.line.name),
                                 symbol: segment.legMode.symbol, color: segment.color?.hex, stop: follow.from.name, towards: follow.to.name,
                                 follow: follow, ends: Date.now.addingTimeInterval(3600).timeIntervalSince1970)
                             NextTrainLockScreen(attributes: attr, state: TrainBoardProvider.state(board, keeping: nil, destination: follow.destination), isStale: false)
@@ -48,7 +66,7 @@ struct DestinationSettings: View {
                         } else { ProgressView("Loading departures…") }
                     }
                     Button("Open station board") {
-                        boardLink = TrainBoardLink(follow: follow, line: LinePill.shortName(segment.line.name), color: segment.color?.hex, alertID: alertID)
+                        boardLink = TrainBoardLink(follow: follow, line: LinePill.shortName(segment.line.name), color: segment.color?.hex, alertID: savedID)
                     }
                 }
                 if let problem { Text(problem).foregroundStyle(.red) }
@@ -57,11 +75,11 @@ struct DestinationSettings: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss(or: paneClose) } } }
             .fullScreenCover(item: $boardLink) { TrainBoardView(link: $0, appKey: settings.tflKey) }
-            .task(id: back) { await load() }
+            .task(id: editingBack) { await load() }
             .refreshable { await load() }
         }
         .onAppear {
-            if let alert, let initial = alert.homeTrainFollow {
+            if case .saved = source, let alert, let initial = alert.homeTrainFollow {
                 back = alert.segments.first?.trainFollow(back: false) != initial
             }
         }
@@ -70,10 +88,15 @@ struct DestinationSettings: View {
     private func option(_ title: String, value: String?, follow: NextTrainAttributes.Follow) -> some View {
         Button {
             guard var alert, !alert.segments.isEmpty else { return }
-            let index = back ? alert.segments.count - 1 : 0
-            if back { alert.segments[index].returnDestination = value } else { alert.segments[index].destination = value }
-            problem = alerts.saveProblem(for: alert)
-            if problem == nil { alerts.save(alert) }
+            let index = editingBack ? alert.segments.count - 1 : 0
+            if editingBack { alert.segments[index].returnDestination = value } else { alert.segments[index].destination = value }
+            switch source {
+            case .draft(let binding, _):
+                binding.wrappedValue = alert
+            case .saved:
+                problem = alerts.saveProblem(for: alert)
+                if problem == nil { alerts.save(alert) }
+            }
         } label: {
             HStack {
                 Text(title).foregroundStyle(.primary)

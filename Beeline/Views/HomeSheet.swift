@@ -109,7 +109,7 @@ struct HomeSheet: View {
             }
         }
         .paneSheet(item: $trainAlert, id: "train-destinations") { alert in
-            DestinationSettings(alertID: alert.id)
+            DestinationSettings(source: .saved(alert.id))
         }
         .paneSheet(item: $picking, id: "home-place") { picking in
             switch picking {
@@ -350,17 +350,30 @@ struct HomeSheet: View {
 
     private var nearby: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader("Nearby") {
+            HStack(spacing: 8) {
+                Button {
+                    showsNearby.toggle()
+                    if showsNearby { location.requestPermission() } else { departures.forgetNearby() }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "location.fill")
+                        Text("Nearby departures").font(.headline)
+                        Spacer()
+                        Image(systemName: showsNearby ? "chevron.up" : "chevron.down").font(.footnote.weight(.semibold))
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 48)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+                .background(Color(uiColor: .secondarySystemFill), in: .rect(cornerRadius: 14))
+                .accessibilityValue(showsNearby ? "Expanded" : "Collapsed")
                 if showsNearby, departures.nearby?.value != nil {
                     Button("Refresh", systemImage: "arrow.clockwise") { Task { await refreshNearby(force: true) } }
-                        .labelStyle(.iconOnly)
+                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                 }
             }
-            Button(showsNearby ? "Hide nearby departures" : "Find nearby departures", systemImage: "location") {
-                showsNearby.toggle()
-                if showsNearby { location.requestPermission() } else { departures.forgetNearby() }
-            }
-            .padding(.vertical, 8)
             if showsNearby { NearbyList(state: departures.nearby, locationOff: location.isDenied) }
         }
     }

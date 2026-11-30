@@ -87,9 +87,10 @@ first, then every platform's own board, with where each train is now and TfL's w
 asked again every 20 seconds.
 
 Tap a saved stretch under **Your lines** to choose its train destination for each boarding direction.
-Choose **Shenfield**, for example, or narrow Hainault trains to **Hainault via Newbury Park**.
+You can also tap **Trains** beneath a travel time in the alert editor to change the same
+direction’s filter, then tap **Save**. Choose **Shenfield**, for example, or narrow Hainault trains to **Hainault via Newbury Park**.
 The Lock Screen and **My trains** use that choice. **Full board** shows every platform.
-On Home, **Find nearby departures** starts nearby lookups and **Hide** stops them.
+On Home, tap **Nearby departures** to start nearby lookups. Tap it again to stop.
 
 A saved line can start it by itself and take it away when each time ends. Each travel time has
 its own Lock Screen tag under it: **at the time** (as it starts), **at the station** (when you get

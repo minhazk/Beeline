@@ -8,6 +8,8 @@ struct AlertEditor: View {
     @Environment(AlertStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
+    @State private var choosingTrains = false
+    @State private var returnTrains = false
     @State private var addingLine = false
     @State private var showsOptions = false
     /// The alert as it opened, to tell whether it has been edited.
@@ -179,6 +181,26 @@ struct AlertEditor: View {
                             }
                         }
                         lockScreenTag(index)
+                        let back = alert.way(of: alert.windows[index]) == .back
+                        if let follow = (back ? alert.segments.last : alert.segments.first)?.trainFollow(back: back) {
+                            Button {
+                                returnTrains = back
+                                choosingTrains = true
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Label("Trains", systemImage: "line.3.horizontal.decrease")
+                                    Spacer(minLength: 4)
+                                    Text(follow.destination ?? "All eligible trains").foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.trailing)
+                                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                                }
+                                .font(.subheadline)
+                                .frame(minHeight: 40)
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Choose train destinations from " + follow.from.name)
+                        }
                     }
                 }
                 .onDelete { alert.windows.remove(atOffsets: $0) }
@@ -237,6 +259,9 @@ struct AlertEditor: View {
                 }
                 .disabled(saveProblem != nil)
             }
+        }
+        .paneSheet(isPresented: $choosingTrains, id: "alert-trains") {
+            DestinationSettings(source: .draft($alert, back: returnTrains))
         }
         .paneSheet(isPresented: $addingLine, id: "line-picker") {
             LinePicker { segment in
