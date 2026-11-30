@@ -17,6 +17,20 @@ struct NextTrainTests {
         try JSONDecoder().decode(Contract.self, from: ProviderParsingTests.fixture("next-train-contract"))
     }
 
+    @Test func destinationChoiceRoundTripsAndMatchesBeforeLimiting() throws {
+        var follow = try #require(Self.contract().attributes.follow)
+        follow.destination = "Hainault via Newbury Park"
+        let link = TrainBoardLink(follow: follow, line: "Central", color: nil, alertID: "my-commute")
+        #expect(TrainBoardLink(url: try #require(link.url)) == link)
+        let names = ["Woodford via Hainault", "Hainault", "Hainault via Newbury Park"]
+        let board = TrainBoard(trains: names.map {
+            .init(id: $0, expected: .now, cancelled: false, destination: $0, platformName: "3", callsThere: true)
+        }, updated: .now)
+        #expect(board.matching("Hainault").map(\.destination) == Array(names.suffix(2)))
+        #expect(TrainBoardProvider.state(board, keeping: nil, destination: follow.destination).trains.map(\.to) == [names[2]])
+        #expect(board.matching(nil).count == 3)
+    }
+
     @Test func theServersJSONDecodes() throws {
         let contract = try Self.contract()
         #expect(contract.attributes.key.hasPrefix("alert:"))

@@ -11,6 +11,8 @@ struct HomeSheet: View {
     @Environment(AlertStore.self) private var alerts
     @Environment(AppSettings.self) private var settings
 
+    @State private var showsNearby = false
+    @State private var trainAlert: RouteAlert?
     @State private var picking: Picking?
     @State private var showSettings = false
     @ScaledMetric(relativeTo: .body) private var shortcutSize: CGFloat = 60
@@ -105,6 +107,9 @@ struct HomeSheet: View {
                 await refreshNearby()
                 do { try await Task.sleep(for: departures.nearbyRefreshDelay) } catch { return }
             }
+        }
+        .paneSheet(item: $trainAlert, id: "train-destinations") { alert in
+            DestinationSettings(alertID: alert.id)
         }
         .paneSheet(item: $picking, id: "home-place") { picking in
             switch picking {
@@ -271,7 +276,9 @@ struct HomeSheet: View {
                 VStack(spacing: 0) {
                     ForEach(Array(alerts.alerts.enumerated()), id: \.element.id) { index, alert in
                         if index > 0 { Divider().padding(.leading, 12) }
-                        Button { alerts.showAlerts = true } label: {
+                        Button {
+                            if alert.canStartLiveActivity { trainAlert = alert } else { alerts.showAlerts = true }
+                        } label: {
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 4) {
@@ -279,7 +286,10 @@ struct HomeSheet: View {
                                             LinePill(mode: segment.legMode, line: segment.line.name, color: segment.color, compact: true)
                                         }
                                     }
-                                    Text(alert.displayName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(alert.displayName).font(.subheadline).lineLimit(1)
+                                    if let filter = alert.homeTrainFollow?.destination {
+                                        Text(filter).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                 }
                                 Spacer(minLength: 8)
                                 LineStatusBadge(verdict: alerts.verdict(for: alert.id), pending: alerts.delivery.pending[alert.id] != nil,
@@ -341,12 +351,17 @@ struct HomeSheet: View {
     private var nearby: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader("Nearby") {
-                if departures.nearby?.value != nil {
+                if showsNearby, departures.nearby?.value != nil {
                     Button("Refresh", systemImage: "arrow.clockwise") { Task { await refreshNearby(force: true) } }
                         .labelStyle(.iconOnly)
                 }
             }
-            NearbyList(state: departures.nearby, locationOff: location.isDenied)
+            Button(showsNearby ? "Hide nearby departures" : "Find nearby departures", systemImage: "location") {
+                showsNearby.toggle()
+                if showsNearby { location.requestPermission() } else { departures.forgetNearby() }
+            }
+            .padding(.vertical, 8)
+            if showsNearby { NearbyList(state: departures.nearby, locationOff: location.isDenied) }
         }
     }
 
@@ -355,7 +370,7 @@ struct HomeSheet: View {
     private var offersNearby: Bool { settings.isEnabled(.transitous) }
 
     private var nearbyIsVisible: Bool {
-        offersNearby && scenePhase == .active && location.isAuthorized && router.path.isEmpty &&
+        showsNearby && trainAlert == nil && router.trainBoard == nil && offersNearby && scenePhase == .active && location.isAuthorized && router.path.isEmpty &&
             picking == nil && !showSetup && !showSettings && !alerts.showAlerts
     }
 

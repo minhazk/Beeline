@@ -48,6 +48,8 @@ export function segment(v: unknown): Segment {
     mode,
     from: s.from == null ? undefined : station(s.from, "from"),
     to: s.to == null ? undefined : station(s.to, "to"),
+    ...(s.destination != null ? { destination: str(s.destination, 60, "train destination") } : {}),
+    ...(s.returnDestination != null ? { returnDestination: str(s.returnDestination, 60, "return destination") } : {}),
     stations: list(s.stations ?? [], 200, "stations", (x) => stationId(x, "station")),
   };
 }
@@ -97,7 +99,7 @@ export function alerts(v: unknown): Alert[] {
 export function follow(v: unknown): Segment {
   const s = segment(v);
   if (!s.from || !s.to || s.from.id === s.to.id) throw new Invalid("A Live Activity needs the station you board at and the one you get off at");
-  return { line: s.line, mode: s.mode, from: s.from, to: s.to, stations: [] };
+  return { ...(s.destination ? { destination: s.destination } : {}), line: s.line, mode: s.mode, from: s.from, to: s.to, stations: [] };
 }
 
 /** When a Live Activity ends (seconds since 1970): ahead, and at most eight hours, as long as

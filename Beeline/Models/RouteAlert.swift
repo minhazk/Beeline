@@ -40,6 +40,12 @@ struct RouteAlert: Codable, Hashable, Identifiable, Sendable {
         return back ? to : from
     }
 
+    var homeTrainFollow: NextTrainAttributes.Follow? {
+        let back = (activeWindows(at: .now).first ?? windows.first).map(way(of:)) == .back
+        return (back ? segments.last : segments.first)?.trainFollow(back: back)
+            ?? (back ? segments.first : segments.last)?.trainFollow(back: !back)
+    }
+
     /// Shows a time's next trains when you get to the station.
     var startsWhenThere: Bool { windows.contains { lockScreen(of: $0) == .station } }
 
@@ -128,6 +134,17 @@ struct RouteAlert: Codable, Hashable, Identifiable, Sendable {
         var stations: [String] = []
 
         var id: String { "\(line.id)|\(from?.id ?? "")|\(to?.id ?? "")" }
+        var destination: String?
+        var returnDestination: String?
+
+        func trainFollow(back: Bool) -> NextTrainAttributes.Follow? {
+            guard let from, let to, TrainBoardLink.modes.contains(mode) else { return nil }
+            let (board, alight) = back ? (to, from) : (from, to)
+            return .init(line: .init(id: line.id, name: line.name), mode: mode,
+                         from: .init(id: board.id, name: board.name), to: .init(id: alight.id, name: alight.name),
+                         destination: back ? returnDestination : destination)
+        }
+
         var legMode: LegMode { NetworkStatus.mode(mode)?.refined(line: line.name, agency: nil) ?? .rail }
         var color: RGB? { LineColors.color(line: line.name, mode: legMode) }
         var stretch: String {

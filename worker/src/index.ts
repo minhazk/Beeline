@@ -344,17 +344,18 @@ app.put("/v1/activities/:token", async (c) => {
   const body = valid.body(await c.req.json().catch(() => ({})));
   const now = Date.now();
   const follow = valid.follow(body.follow);
+  const alert = body.alert == null ? null : valid.id(body.alert, "alert");
   const environment = valid.environment(body.environment);
   const ends = valid.ends(body.ends, now);
   if (!FOLLOWED_MODES.has(follow.mode)) throw new valid.Invalid("TfL has no live times for this line");
   const tfl = { key: c.env.TFL_APP_KEY, ops: tflRequests(c.env, 0) };
   validateLines([{ id: "live", name: "", days: [1], windows: [], minorDelays: true, segments: [follow] }], await lineCatalog(tfl));
   const result = await c.env.DB.prepare(
-    `INSERT INTO activities (token, environment, follow, ends_at, state, updated_at, secret_hash, enrollment_hash)
-     VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7)
-     ON CONFLICT(token) DO UPDATE SET environment = ?2, follow = ?3, ends_at = ?4, updated_at = ?5
+    `INSERT INTO activities (token, environment, follow, ends_at, state, updated_at, secret_hash, enrollment_hash, alert)
+     VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8)
+     ON CONFLICT(token) DO UPDATE SET environment = ?2, follow = ?3, ends_at = ?4, updated_at = ?5, alert = ?8
      WHERE activities.secret_hash = excluded.secret_hash AND activities.channel IS NULL`,
-  ).bind(token, environment, JSON.stringify(follow), ends, now, hash, enrollment).run();
+  ).bind(token, environment, JSON.stringify(follow), ends, now, hash, enrollment, alert).run();
   if (!result.meta?.changes) return c.json({ error: "This Live Activity is registered by another install of Beeline" }, 403);
   await c.env.DB.prepare(
     `DELETE FROM activities WHERE enrollment_hash = ?1 AND channel IS NULL AND token NOT IN

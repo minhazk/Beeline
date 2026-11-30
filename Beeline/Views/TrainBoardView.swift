@@ -11,12 +11,13 @@ struct TrainBoardView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var board: TrainBoard?
     @State private var status: TrainBoardProvider.Status?
+    @State private var fullBoard = false
     @State private var failed = false
 
     static let amber = Color(red: 1, green: 0.71, blue: 0.1)
     static let ink = Color(red: 0.05, green: 0.05, blue: 0.06)
 
-    private var follow: NextTrainAttributes.Follow { link.follow }
+    private var follow: NextTrainAttributes.Follow { link.alertID.map { AlertStore.shared.currentFollow(link.follow, for: "alert:\($0)") } ?? link.follow }
     private var lineColor: Color { RGB(hex: link.color).map(Color.init) ?? Theme.tint }
     private var departureBoard: Bool { TrainBoardProvider.usesDepartureBoard(follow.mode) }
 
@@ -25,6 +26,10 @@ struct TrainBoardView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
+                    Picker("Departures", selection: $fullBoard) {
+                        Text("My trains").tag(false)
+                        Text("Full board").tag(true)
+                    }.pickerStyle(.segmented)
                     if let status { LineStatusBanner(status: status) }
                     content
                 }
@@ -102,32 +107,35 @@ struct TrainBoardView: View {
         if let board {
             TimelineView(.periodic(from: .now, by: 10)) { context in
                 VStack(alignment: .leading, spacing: 18) {
-                    let yours = board.yours.filter { $0.expected > context.date.addingTimeInterval(-30) }
-                    Section {
-                        if yours.isEmpty {
-                            AmberPanel { AmberMessage(text: "No trains to \(follow.to.name) for now") }
-                        } else {
-                            AmberPanel {
-                                ForEach(Array(yours.prefix(6).enumerated()), id: \.element.id) { index, train in
-                                    AmberRow(index: index + 1, train: train, now: context.date, departureBoard: departureBoard, showsPlatform: true, isYours: true)
-                                }
-                            }
-                        }
-                    } header: {
-                        AmberTitle(text: "To \(follow.to.name)")
-                    }
-                    ForEach(board.platforms, id: \.name) { platform in
-                        let trains = platform.trains.filter { $0.expected > context.date.addingTimeInterval(-30) }
-                        if !trains.isEmpty {
-                            Section {
+                    let yours = board.matching(follow.destination).filter { $0.expected > context.date.addingTimeInterval(-30) }
+                    if !fullBoard {
+                        Section {
+                            if yours.isEmpty {
+                                AmberPanel { AmberMessage(text: follow.destination.map { "No \($0) trains for now" } ?? "No trains to \(follow.to.name) for now") }
+                            } else {
                                 AmberPanel {
-                                    ForEach(Array(trains.prefix(5).enumerated()), id: \.element.id) { index, train in
-                                        AmberRow(index: index + 1, train: train, now: context.date, departureBoard: departureBoard, showsPlatform: false,
-                                                 isYours: train.callsThere == true)
+                                    ForEach(Array(yours.prefix(6).enumerated()), id: \.element.id) { index, train in
+                                        AmberRow(index: index + 1, train: train, now: context.date, departureBoard: departureBoard, showsPlatform: true, isYours: true)
                                     }
                                 }
-                            } header: {
-                                AmberTitle(text: platform.name.isEmpty ? "Platform not known yet" : platform.name)
+                            }
+                        } header: {
+                            AmberTitle(text: follow.destination ?? "To \(follow.to.name)")
+                        }
+                    } else {
+                        ForEach(board.platforms, id: \.name) { platform in
+                            let trains = platform.trains.filter { $0.expected > context.date.addingTimeInterval(-30) }
+                            if !trains.isEmpty {
+                                Section {
+                                    AmberPanel {
+                                        ForEach(Array(trains.prefix(5).enumerated()), id: \.element.id) { index, train in
+                                            AmberRow(index: index + 1, train: train, now: context.date, departureBoard: departureBoard, showsPlatform: false,
+                                                     isYours: train.callsThere == true)
+                                        }
+                                    }
+                                } header: {
+                                    AmberTitle(text: platform.name.isEmpty ? "Platform not known yet" : platform.name)
+                                }
                             }
                         }
                     }

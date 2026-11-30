@@ -444,3 +444,24 @@ test("each time says how its trains come on: at the time, at the station, or not
   const [kept] = validAlerts([{ ...mixed, windows: [...mixed.windows, { start: 600, end: 660, lockScreen: "sometimes" }] }]);
   assert.deepEqual(kept.windows.map((w) => w.lockScreen), ["station", "time", "off"]);
 });
+
+test("an active saved card follows edits to its direction's destination and clearing the filter", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { call, env, pushes } = await setup();
+  const save = async (destination?: string) => {
+    const segments = commute.segments.map((s, i) => i === 0 ? { ...s, destination } : s);
+    const response = await call("PUT", `/v1/devices/${phone}`, mine, { environment: "sandbox", timeZone: "Europe/London", alerts: [{ ...commute, segments }], startToken });
+    assert.equal(response.status, 200);
+  };
+  await save();
+  await runActivities(env, NOW);
+  assert.ok(pushes[0].body.aps["content-state"].trains.length);
+  t.mock.timers.setTime(NOW + 60_000);
+  await save("Epping");
+  await runActivities(env, NOW + 60_000);
+  assert.deepEqual(pushes.at(-1)!.body.aps["content-state"].trains, []);
+  t.mock.timers.setTime(NOW + 120_000);
+  await save();
+  await runActivities(env, NOW + 120_000);
+  assert.ok(pushes.at(-1)!.body.aps["content-state"].trains.length);
+});
