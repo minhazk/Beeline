@@ -44,6 +44,8 @@ final class NextTrains {
         var follow: NextTrainAttributes.Follow?
         /// The departures Beeline has now, soonest first.
         var departures: [Departure]
+        /// What to show at first, when Beeline has it already drawn up (TfL's board); else `departures`.
+        var state: NextTrainAttributes.ContentState? = nil
         /// Fresh departures, for following without the server.
         var refresh: (@Sendable () async throws -> [Departure])?
         var ends: Date = .now.addingTimeInterval(90 * 60)
@@ -71,7 +73,7 @@ final class NextTrains {
         }
         // The last one started here makes way; a saved line's stays.
         end { !Self.isSavedLine($0.attributes.key) || $0.attributes.key == request.key }
-        let state = Self.state(request.departures, live: false)
+        let state = request.state ?? Self.state(request.departures, live: false)
         let pushes = request.follow != nil && AlertStore.shared.isConfigured
         do {
             let activity = try Activity.request(attributes: request.attributes,
@@ -292,6 +294,21 @@ extension NextTrains {
             departures: departures,
             refresh: { try await DepartureProvider().board(for: leg).departures.filter(sameLine) },
             ends: max(.now.addingTimeInterval(90 * 60), leg.departure.addingTimeInterval(30 * 60)))
+    }
+
+    /// A saved line from where it boards at `window` (going out unless the time comes back), with
+    /// TfL's trains there now; nil for a line TfL has no live times for. For Shortcuts without the
+    /// alerts server.
+    static func request(for alert: RouteAlert, window: RouteAlert.TimeWindow, ends: Date) async -> Request? {
+        let back = alert.way(of: window) == .back
+        guard let segment = back ? alert.segments.last : alert.segments.first, let from = segment.from, let to = segment.to,
+              alert.boardingStation(for: window) != nil else { return nil }
+        let (board, alight) = back ? (to, from) : (from, to)
+        let follow = NextTrainAttributes.Follow(line: .init(id: segment.line.id, name: segment.line.name), mode: segment.mode,
+                                                from: .init(id: board.id, name: board.name), to: .init(id: alight.id, name: alight.name))
+        let state = try? await TrainBoardProvider.state(TrainBoardProvider.load(follow, appKey: AppSettings.sharedTfLKey), keeping: nil)
+        return Request(key: "alert:\(alert.id)", line: segment.line.name, mode: segment.legMode, color: segment.color, stop: board.name,
+                       towards: alight.name, follow: follow, departures: [], state: state, refresh: nil, ends: ends)
     }
 
     /// TfL's line and stations for a ride, so the server can follow it; nil for lines TfL has no

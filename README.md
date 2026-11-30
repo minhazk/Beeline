@@ -86,9 +86,16 @@ whole board in Beeline: amber on black like the real one, the trains that go whe
 first, then every platform's own board, with where each train is now and TfL's word on the line,
 asked again every 20 seconds.
 
-A saved line can start it by itself at its travel times (Next trains on Lock Screen in the alert)
-and take it away when each time ends; each saved line gets its own, so a commute over two lines
-shows both. With an alerts server and a TfL line (Underground, Elizabeth line, Overground, DLR,
+A saved line can start it by itself (Next trains on Lock Screen in the alert) and take it away
+when each time ends: as each travel time starts, or **when you get to the station** during one
+(Comes on → When I get to the station). Then Beeline watches the stations you board at with iOS's
+region monitoring, Beeline closed or not, and on getting to one asks the alerts server to start
+it, once a time, for the rest of that time (45 minutes at least). It needs Location set to Always,
+and only "got to the station" is sent, never where you are. Each saved line gets its own, so a
+commute over two lines shows both. Shortcuts has **Show Next Trains** too, for a saved line, the
+way for the time now or one you pick: put it in an automation ("When I arrive at Paddington",
+"When I leave work") or on a button. It starts whenever it's run, in place of the one showing,
+and without the alerts server Beeline starts it with TfL's times. With an alerts server and a TfL line (Underground, Elizabeth line, Overground, DLR,
 trams), the server keeps it live while Beeline is closed: each minute it asks TfL for that
 station's trains, keeps the ones that call where you get off (by the line's station order, so a
 Central line train round the Hainault loop isn't yours), and pushes them, so whether you leave on

@@ -36,6 +36,8 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>For saved lines set to show their next trains when you get to the station, Beeline watches just those stations, with Beeline closed too. Only that you've got there goes to your alerts server, never where you are.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Beeline plans journeys from where you are, shows what's leaving nearby, and guides you along the way. Your location is sent to the journey planners you use (TfL, Transitous, Google).</string>
 	<key>NSUserActivityTypes</key>

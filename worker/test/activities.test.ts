@@ -7,6 +7,7 @@ import worker from "../src/index.ts";
 import { forgetLineMaps, parseLineMap } from "../src/linemap.ts";
 import type { Alert, Issue } from "../src/types.ts";
 import { fixture, sqliteD1 } from "./helpers.ts";
+import { alerts as validAlerts } from "../src/validate.ts";
 
 (crypto.subtle as any).timingSafeEqual ??= (a: ArrayBuffer, b: ArrayBuffer) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
@@ -332,4 +333,62 @@ test("one run at a time, and trouble TfL didn't say this time keeps its notice",
   globalThis.fetch = fetchWithStatus;
   assert.deepEqual(await runActivities(env, NOW), { followed: 1, sent: 1, started: 0, ended: 0 });
   assert.equal(pushes[0].body.aps["content-state"].notice, undefined);
+});
+
+test("one set to start at the station waits for the phone to get there, during its times, once a time", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { env, pushes, channels, call, rows } = await setup();
+  const atStation: Alert = { ...commute, startsAtStation: true };
+  const registration = { environment: "sandbox", timeZone: "Europe/London", alerts: [atStation], startToken };
+  assert.equal((await call("PUT", `/v1/devices/${phone}`, mine, registration)).status, 200);
+  assert.deepEqual(await runActivities(env, NOW), { followed: 0, sent: 0, started: 0, ended: 0 }, "not at 19:00 by itself");
+
+  // Got to Redbridge at 19:15: on now, until the time ends at 20:00, or 45 minutes on if that's later.
+  const reply = await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "commute" });
+  assert.equal(reply.status, 200, await reply.clone().text());
+  assert.deepEqual(await reply.json(), { ok: true, started: true });
+  assert.equal(pushes[0].body.aps.event, "start");
+  assert.equal(pushes[0].body.aps.attributes.stop, "Redbridge");
+  assert.equal(pushes[0].body.aps["input-push-channel"], "Y2hhbm5lbA1==");
+  assert.deepEqual((await rows("SELECT device, alert, ends_at FROM activities")).map((r) => ({ ...r })),
+    [{ device: phone, alert: "commute", ends_at: NOW + 45 * 60_000 }]);
+
+  // Through the barriers and back out again: not a second time.
+  const again = await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "commute" });
+  assert.deepEqual(await again.json(), { ok: true, started: false, reason: "Already shown this time" });
+  assert.equal(pushes.length, 1);
+  assert.equal((await call("POST", `/v1/devices/${phone}/activities`, theirs, { alert: "commute" })).status, 403, "only its own install asks");
+  assert.equal((await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "nope" })).status, 404);
+
+  // Outside its times, getting to the station does nothing.
+  t.mock.timers.setTime(Date.parse("2026-11-25T21:00:00Z"));
+  const late = await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "commute" });
+  assert.equal(late.status, 409);
+  assert.equal(channels.filter((c) => c.method === "POST").length, 1);
+});
+
+test("a Shortcut starts one whenever it's run, the way asked, in place of the one showing", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-25T21:00:00Z") });
+  const { pushes, call, rows } = await setup();
+  assert.equal((await call("PUT", `/v1/devices/${phone}`, mine, { environment: "sandbox", timeZone: "Europe/London", alerts: [commute], startToken })).status, 200);
+  const first = await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "commute", way: "back", anyTime: true });
+  assert.equal(first.status, 200, await first.clone().text());
+  assert.equal(pushes[0].body.aps.attributes.stop, "Paddington", "coming back boards the last stretch the other way");
+  assert.equal(pushes[0].body.aps.attributes.ends, s(Date.parse("2026-11-25T22:30:00Z")), "90 minutes, outside its times");
+
+  t.mock.timers.setTime(Date.parse("2026-11-25T21:01:00Z"));
+  assert.equal((await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "commute", anyTime: true })).status, 200);
+  assert.equal(pushes[1].body.aps.attributes.stop, "Redbridge", "out unless asked");
+  const showing = await rows("SELECT ends_at FROM activities ORDER BY ends_at");
+  assert.deepEqual(showing.map((r) => r.ends_at), [Date.parse("2026-11-25T21:01:00Z"), Date.parse("2026-11-25T22:31:00Z")], "the first ends at the next run");
+
+  // A saved line not set to start at the station can't be started that way.
+  assert.equal((await call("POST", `/v1/devices/${phone}/activities`, mine, { alert: "commute" })).status, 409);
+});
+
+test("starting at the station is only kept for one that shows its trains", () => {
+  const [kept] = validAlerts([{ ...commute, startsAtStation: true }]);
+  assert.equal(kept.startsAtStation, true);
+  const [dropped] = validAlerts([{ ...commute, liveActivity: false, startsAtStation: true }]);
+  assert.equal(dropped.startsAtStation, undefined);
 });

@@ -259,7 +259,7 @@ export function attributesFor(alert: Alert, follow: Segment, ends: number, ref?:
   };
 }
 
-interface StartRow {
+export interface StartRow {
   token: string;
   environment: Environment;
   secret_hash?: string;
@@ -289,7 +289,8 @@ export function dueStarts(devices: StartRow[], now: number): Due[] {
     const started = startedTimes(device.started);
     if ((JSON.parse(device.state || "{}") as { revoked?: number }).revoked !== undefined) return [];
     return alerts.flatMap((alert) => {
-      if (!alert.liveActivity) return [];
+      // One that starts when you get to the station waits for the phone to say so (startNow).
+      if (!alert.liveActivity || alert.startsAtStation) return [];
       for (const window of activeWindows(alert, now, device.time_zone)) {
         const { from, to } = span(window, now, device.time_zone);
         const occurrence = `${alert.id}@${from}`;
@@ -308,6 +309,126 @@ const startedTimes = (text: string): Record<string, number> => {
     return Object.fromEntries(Object.entries(parsed).filter((e): e is [string, number] => typeof e[1] === "number"));
   } catch { return {}; }
 };
+
+// MARK: Starting one
+
+/** Whether APNs makes channels in each environment, asked of D1 once a run: when it refused one
+ * for want of the Broadcast capability, not again for an hour. */
+function channelGate(env: Env, now: number) {
+  const known = new Map<Environment, boolean>();
+  return {
+    async off(environment: Environment) {
+      if (!known.has(environment)) {
+        const off = await env.DB.prepare("SELECT updated_at FROM meta WHERE key = ?1").bind(NO_CHANNELS(environment)).first<{ updated_at: number }>();
+        known.set(environment, !!off && now - off.updated_at < 60 * MINUTE);
+      }
+      return known.get(environment)!;
+    },
+    async refuse(environment: Environment) {
+      known.set(environment, true);
+      await env.DB.prepare("INSERT INTO meta (key, value, updated_at) VALUES (?1, '', ?2) ON CONFLICT(key) DO UPDATE SET updated_at = ?2")
+        .bind(NO_CHANNELS(environment), now).run();
+    },
+  };
+}
+
+interface Start {
+  device: StartRow;
+  alert: Alert;
+  follow: Segment;
+  /** The travel time it's for, "alert id@when it began", so that time doesn't start another. */
+  occurrence?: string;
+  ends: number;
+}
+
+/** Starts one on the phone with its push-to-start token, on a channel of its own when APNs makes
+ * one, in place of any the server started for the same saved line that's still showing. At most
+ * `pushes` requests to APNs; says how many it made. */
+async function startOne(env: Env, start: Start, state: ContentState, now: number, memo: TokenMemo, gate: ReturnType<typeof channelGate>, pushes: number):
+  Promise<{ used: number; started: boolean }> {
+  const { device } = start;
+  let used = 0;
+  // A channel of its own, so the server can keep it up to date from the first minute.
+  let channel: string | undefined;
+  if (pushes >= 2 && device.secret_hash && device.enrollment_hash && !(await gate.off(device.environment))) {
+    used++;
+    const made = await createChannel(env, device.environment, now, memo).catch((error) => ({ channel: undefined, status: 0, reason: String(error) }));
+    channel = made.channel;
+    if (!channel) {
+      console.error("Live Activity channel refused", made.status, made.reason);
+      if (made.reason === "FeatureNotEnabled" || made.reason === "BroadcastFeatureNotEnabled") await gate.refuse(device.environment);
+    }
+  }
+  const ref = channel ? hex(crypto.getRandomValues(new Uint8Array(32))) : undefined;
+  used++;
+  const sent = await send(env, device.start_token, device.environment, startPush(attributesFor(start.alert, start.follow, start.ends, ref), state, now, channel), now, memo);
+  if (sent.status !== 200 && channel) await deleteChannel(env, device.environment, channel, now, memo).catch(() => false);
+  if (dead(sent)) {
+    await env.DB.prepare("UPDATE devices SET start_token = NULL WHERE token = ?1 AND start_token = ?2").bind(device.token, device.start_token).run();
+    return { used, started: false };
+  }
+  if (sent.status !== 200) {
+    console.error("Live Activity start refused", sent.status, sent.reason);
+    return { used, started: false };
+  }
+  if (channel && ref) {
+    // The one it replaces on the phone ends at the next run, and its channel goes with it.
+    await env.DB.prepare("UPDATE activities SET ends_at = ?3 WHERE device = ?1 AND alert = ?2 AND channel IS NOT NULL AND ends_at > ?3")
+      .bind(device.token, start.alert.id, now).run();
+    await env.DB.prepare(
+      `INSERT INTO activities (token, environment, follow, ends_at, state, updated_at, secret_hash, enrollment_hash, channel, device, alert)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+    ).bind(ref, device.environment, JSON.stringify(start.follow), start.ends, JSON.stringify(state), now, device.secret_hash, device.enrollment_hash, channel,
+      device.token, start.alert.id).run();
+  }
+  if (start.occurrence) {
+    // Read again: another start for the same phone may have been recorded meanwhile. Times
+    // that have ended are forgotten.
+    const current = await env.DB.prepare("SELECT started FROM devices WHERE token = ?1").bind(device.token).first<{ started: string }>();
+    const started = { ...startedTimes(current?.started ?? ""), [start.occurrence]: start.ends };
+    for (const [key, ends] of Object.entries(started)) if (ends <= now) delete started[key];
+    await env.DB.prepare("UPDATE devices SET started = ?1 WHERE token = ?2").bind(JSON.stringify(started), device.token).run();
+  }
+  return { used, started: true };
+}
+
+/** How long one started on getting to the station lasts at least, when its travel time is nearly
+ * over: you've only just arrived. */
+const AT_STATION = 45 * MINUTE;
+
+/** The phone asks for one now. On getting to the station (`anyTime` false) it starts only during
+ * one of the saved line's travel times set to start that way, once a time, and lasts to the end of
+ * that time (45 minutes at least). From a Shortcut (`anyTime`) it starts whenever asked, in place
+ * of one showing: during a travel time for that time, otherwise for 90 minutes, the way asked or
+ * else out. `way` picks between times going different ways that are both on now. */
+export async function startNow(env: Env, device: StartRow, alert: Alert, options: { way?: "out" | "back"; anyTime: boolean }, now: number):
+  Promise<{ status: 200 | 400 | 409 | 503; started: boolean; reason?: string }> {
+  if (!options.anyTime && !(alert.liveActivity && alert.startsAtStation)) {
+    return { status: 409, started: false, reason: "This line isn't set to show its trains when you get to the station" };
+  }
+  const windows = activeWindows(alert, now, device.time_zone)
+    .filter((w) => !options.way || (wayOf(alert, w) === "back") === (options.way === "back"));
+  let follow: Segment | undefined, ends: number, occurrence: string | undefined;
+  if (windows.length) {
+    const window = windows.find((w) => followFor(alert, w)) ?? windows[0];
+    const { from, to } = span(window, now, device.time_zone);
+    follow = followFor(alert, window);
+    occurrence = `${alert.id}@${from}`;
+    ends = Math.max(to, now + AT_STATION);
+    if (!options.anyTime && startedTimes(device.started)[occurrence] !== undefined) return { status: 200, started: false, reason: "Already shown this time" };
+  } else if (options.anyTime) {
+    follow = followFor(alert, { start: 0, end: 1, direction: options.way ?? "out" });
+    ends = now + 90 * MINUTE;
+  } else {
+    return { status: 409, started: false, reason: "Not during one of this line's travel times" };
+  }
+  if (!follow) return { status: 400, started: false, reason: "TfL has no live times for this line" };
+  const tfl = { key: env.TFL_APP_KEY, ops: tflRequests(env, 3) };
+  const state = (await lookup(env, [follow], now, tfl))(follow);
+  if (!state) return { status: 503, started: false, reason: "TfL didn't give the trains just now. Try again in a minute." };
+  const { started } = await startOne(env, { device, alert, follow, occurrence, ends }, state, now, {}, channelGate(env, now), 3);
+  return started ? { status: 200, started: true } : { status: 503, started: false, reason: "Apple didn't take it. Try again in a minute." };
+}
 
 // MARK: Every minute
 
@@ -420,60 +541,14 @@ async function runActivitiesTurn(env: Env, now: number, result: { followed: numb
     }
   }
 
-  const noChannels = new Map<Environment, boolean>();
-  const channelsOff = async (environment: Environment) => {
-    if (!noChannels.has(environment)) {
-      const off = await env.DB.prepare("SELECT updated_at FROM meta WHERE key = ?1").bind(NO_CHANNELS(environment)).first<{ updated_at: number }>();
-      noChannels.set(environment, !!off && now - off.updated_at < 60 * MINUTE);
-    }
-    return noChannels.get(environment)!;
-  };
-
+  const gate = channelGate(env, now);
   for (const start of due) {
     const state = show(start.follow);
     if (!state || pushes <= 0) continue;
-    const { device } = start;
     try {
-      // A channel of its own, so the server can keep it up to date from the first minute.
-      let channel: string | undefined;
-      if (pushes >= 2 && device.secret_hash && device.enrollment_hash && !(await channelsOff(device.environment))) {
-        pushes--;
-        const made = await createChannel(env, device.environment, now, memo).catch((error) => ({ channel: undefined, status: 0, reason: String(error) }));
-        channel = made.channel;
-        if (!channel) {
-          console.error("Live Activity channel refused", made.status, made.reason);
-          if (made.reason === "FeatureNotEnabled" || made.reason === "BroadcastFeatureNotEnabled") {
-            noChannels.set(device.environment, true);
-            await env.DB.prepare("INSERT INTO meta (key, value, updated_at) VALUES (?1, '', ?2) ON CONFLICT(key) DO UPDATE SET updated_at = ?2")
-              .bind(NO_CHANNELS(device.environment), now).run();
-          }
-        }
-      }
-      const ref = channel ? hex(crypto.getRandomValues(new Uint8Array(32))) : undefined;
-      pushes--;
-      const sent = await send(env, device.start_token, device.environment, startPush(attributesFor(start.alert, start.follow, start.ends, ref), state, now, channel), now, memo);
-      if (sent.status !== 200 && channel) await deleteChannel(env, device.environment, channel, now, memo).catch(() => false);
-      if (dead(sent)) {
-        await env.DB.prepare("UPDATE devices SET start_token = NULL WHERE token = ?1 AND start_token = ?2").bind(device.token, device.start_token).run();
-        continue;
-      }
-      if (sent.status !== 200) {
-        console.error("Live Activity start refused", sent.status, sent.reason);
-        continue;
-      }
-      result.started++;
-      if (channel && ref) {
-        await env.DB.prepare(
-          `INSERT INTO activities (token, environment, follow, ends_at, state, updated_at, secret_hash, enrollment_hash, channel)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
-        ).bind(ref, device.environment, JSON.stringify(start.follow), start.ends, JSON.stringify(state), now, device.secret_hash, device.enrollment_hash, channel).run();
-      }
-      // Read again: another start for the same phone may have been recorded meanwhile. Times
-      // that have ended are forgotten.
-      const current = await env.DB.prepare("SELECT started FROM devices WHERE token = ?1").bind(device.token).first<{ started: string }>();
-      const started = { ...startedTimes(current?.started ?? ""), [start.occurrence]: start.ends };
-      for (const [key, ends] of Object.entries(started)) if (ends <= now) delete started[key];
-      await env.DB.prepare("UPDATE devices SET started = ?1 WHERE token = ?2").bind(JSON.stringify(started), device.token).run();
+      const { used, started } = await startOne(env, start, state, now, memo, gate, pushes);
+      pushes -= used;
+      if (started) result.started++;
     } catch (error) {
       console.error("Live Activity start failed", String(error));
     }

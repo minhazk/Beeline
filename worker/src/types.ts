@@ -40,6 +40,9 @@ export interface Alert {
   /** Start a next-train Live Activity at these times (activities.ts), with the phone's
    * push-to-start token. */
   liveActivity?: boolean;
+  /** With `liveActivity`: start it when the phone says it's got to the station during one of
+   * these times (startNow in activities.ts), not as each time begins. */
+  startsAtStation?: boolean;
 }
 
 export type Direction = "out" | "back" | "both";

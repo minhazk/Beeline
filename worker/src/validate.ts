@@ -12,7 +12,7 @@ const str = (v: unknown, max: number, what: string): string => {
   return v;
 };
 
-const id = (v: unknown, what: string) => {
+export const id = (v: unknown, what: string) => {
   const s = str(v, 64, what);
   // Line ids go into TfL URL paths: dots alone ("..") would climb out of /Line/.
   if (!/^[A-Za-z0-9._-]+$/.test(s) || /^\.+$/.test(s)) throw new Invalid(`${what} has unexpected characters`);
@@ -82,6 +82,7 @@ export function alerts(v: unknown): Alert[] {
       // Anything else, a newer build's word included, is both ways: when unsure, tell.
       direction: a.direction === "out" || a.direction === "back" ? a.direction : "both",
       ...(a.liveActivity === true ? { liveActivity: true } : {}),
+      ...(a.liveActivity === true && a.startsAtStation === true ? { startsAtStation: true } : {}),
     };
   });
   if (result.some((a) => !a.segments.length || !a.days.length || !a.windows.length)) throw new Invalid("Each alert needs a line and scheduled travel times");

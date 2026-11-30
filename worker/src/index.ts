@@ -3,7 +3,7 @@
 
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { lookup, runActivities } from "./activities.ts";
+import { lookup, runActivities, startNow, type StartRow } from "./activities.ts";
 import { canPush, send } from "./apns.ts";
 import { emptyState, runChecks, tflRequests, type Env } from "./checks.ts";
 import { loadLineMaps } from "./linemap.ts";
@@ -269,6 +269,32 @@ app.post("/v1/devices/:token/test", async (c) => {
     await c.env.DB.prepare("DELETE FROM devices WHERE token = ?1 AND secret_hash = ?2 AND revision = ?3").bind(token, hash, row.revision).run();
   }
   return c.json(result, result.status === 200 ? 200 : 502);
+});
+
+/** A saved line's next trains on the Lock Screen now: the phone has got to the station during one
+ * of its travel times, or a Shortcut asks (`anyTime`). Started with the phone's push-to-start
+ * token on a channel of its own, as at a travel time (activities.ts). */
+app.post("/v1/devices/:token/activities", async (c) => {
+  const token = valid.deviceToken(c.req.param("token"));
+  const hash = await ownerHash(c);
+  const body = valid.body(await c.req.json().catch(() => ({})));
+  const alertId = valid.id(body.alert, "alert");
+  const way = body.way === "out" || body.way === "back" ? body.way : undefined;
+  if (!canPush(c.env)) return c.json({ error: "The alert server has no push key yet, so it can't show anything on the Lock Screen." }, 503);
+  await limitFetches(c);
+  const row = await c.env.DB.prepare(
+    "SELECT token, environment, time_zone, alerts, start_token, started, state, secret_hash, enrollment_hash FROM devices WHERE token = ?1 AND secret_hash = ?2",
+  ).bind(token, hash).first<StartRow>();
+  if (!row) {
+    await rejectOtherOwner(c.env.DB, token, hash);
+    return c.json({ error: "This phone isn't registered yet" }, 404);
+  }
+  if ((JSON.parse(row.state || "{}") as { revoked?: number }).revoked !== undefined) return c.json({ error: "This phone's invitation has been taken out" }, 403);
+  if (!row.start_token) return c.json({ error: "This phone hasn't given the server a way to start Live Activities yet. Open Beeline and try again." }, 409);
+  const alert = (JSON.parse(row.alerts) as Alert[]).find((a) => a.id === alertId);
+  if (!alert) return c.json({ error: "The server doesn't have that saved line. Open Beeline so it can catch up." }, 404);
+  const { status: code, ...answer } = await startNow(c.env, row, alert, { way, anyTime: body.anyTime === true }, Date.now());
+  return c.json({ ok: code === 200, ...answer }, code);
 });
 
 /** Live Activities one invitation's phone can register to be kept up to date at once; a new one
