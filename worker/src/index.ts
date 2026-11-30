@@ -271,8 +271,8 @@ app.post("/v1/devices/:token/test", async (c) => {
   return c.json(result, result.status === 200 ? 200 : 502);
 });
 
-/** Live Activities one invitation's phone can have kept up to date at once; a new one takes the
- * place of the oldest. */
+/** Live Activities one invitation's phone can register to be kept up to date at once; a new one
+ * takes the place of the oldest. Those the server started itself, on channels, aren't counted. */
 const MAX_ACTIVITIES = 4;
 
 /** A next-train Live Activity to keep up to date until it ends: what it follows, and what it
@@ -293,12 +293,12 @@ app.put("/v1/activities/:token", async (c) => {
     `INSERT INTO activities (token, environment, follow, ends_at, state, updated_at, secret_hash, enrollment_hash)
      VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7)
      ON CONFLICT(token) DO UPDATE SET environment = ?2, follow = ?3, ends_at = ?4, updated_at = ?5
-     WHERE activities.secret_hash = excluded.secret_hash`,
+     WHERE activities.secret_hash = excluded.secret_hash AND activities.channel IS NULL`,
   ).bind(token, environment, JSON.stringify(follow), ends, now, hash, enrollment).run();
   if (!result.meta?.changes) return c.json({ error: "This Live Activity is registered by another install of Beeline" }, 403);
   await c.env.DB.prepare(
-    `DELETE FROM activities WHERE enrollment_hash = ?1 AND token NOT IN
-     (SELECT token FROM activities WHERE enrollment_hash = ?1 ORDER BY updated_at DESC, token LIMIT ?2)`,
+    `DELETE FROM activities WHERE enrollment_hash = ?1 AND channel IS NULL AND token NOT IN
+     (SELECT token FROM activities WHERE enrollment_hash = ?1 AND channel IS NULL ORDER BY updated_at DESC, token LIMIT ?2)`,
   ).bind(enrollment, MAX_ACTIVITIES).run();
   const state = (await lookup(c.env, [follow], now, tfl))(follow);
   if (state) await c.env.DB.prepare("UPDATE activities SET state = ?1 WHERE token = ?2 AND ends_at = ?3").bind(JSON.stringify(state), token, ends).run();
@@ -306,10 +306,14 @@ app.put("/v1/activities/:token", async (c) => {
   return c.json({ ok: true, state: state ?? null, pushes: canPush(c.env) });
 });
 
+/** Dismissed on the phone: its token, or for one the server started, the `ref` it was given. One
+ * on a channel ends at the next minute's run, which takes the channel away too. */
 app.delete("/v1/activities/:token", async (c) => {
   const token = valid.deviceToken(c.req.param("token"));
   const hash = await ownerHash(c);
-  await c.env.DB.prepare("DELETE FROM activities WHERE token = ?1 AND secret_hash = ?2").bind(token, hash).run();
+  const now = Date.now();
+  await c.env.DB.prepare("UPDATE activities SET ends_at = ?3 WHERE token = ?1 AND secret_hash = ?2 AND channel IS NOT NULL AND ends_at > ?3").bind(token, hash, now).run();
+  await c.env.DB.prepare("DELETE FROM activities WHERE token = ?1 AND secret_hash = ?2 AND channel IS NULL").bind(token, hash).run();
   return c.json({ ok: true });
 });
 

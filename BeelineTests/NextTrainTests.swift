@@ -33,6 +33,74 @@ struct NextTrainTests {
         #expect(trouble.cause == "Signal failure at Leytonstone")
         #expect(trouble.stretch == 0.29...1)
         #expect(contract.state.trains[0].date == Date(timeIntervalSince1970: 1795634274))
+        #expect(contract.state.trains.map(\.to) == ["West Ruislip", "Ealing Broadway", "White City"])
+        #expect(contract.state.trains[0].platform == "1")
+        #expect(contract.attributes.ref?.count == 64, "one on the server's channel says which, for when it's dismissed")
+        #expect(contract.state.troubleLine == "Severe delays · Leytonstone – Liverpool Street · Signal failure at Leytonstone")
+    }
+
+    /// Older servers send neither where a train goes nor a reference.
+    @Test func newFieldsAreOptional() throws {
+        let train = try JSONDecoder().decode(NextTrainAttributes.ContentState.Train.self, from: Data(#"{"at":1,"cancelled":false}"#.utf8))
+        #expect(train.to == nil && train.platform == nil)
+        let now = Date(timeIntervalSince1970: 1000)
+        #expect(NextTrainAttributes.ContentState.Train(at: 1020, cancelled: false).minutes(at: now) == "Due")
+        #expect(NextTrainAttributes.ContentState.Train(at: 1000 + 6 * 60 + 50, cancelled: false).minutes(at: now) == "6 min")
+    }
+
+    /// A tap on the Live Activity opens its station's board; a link from anywhere else is checked first.
+    @Test func theTapOpensTheBoard() throws {
+        let attributes = try Self.contract().attributes
+        let url = try #require(attributes.boardURL)
+        #expect(url.scheme == "beeline" && url.host == "trains")
+        let link = try #require(TrainBoardLink(url: url))
+        #expect(link.follow == attributes.follow)
+        #expect(link.line == "Central" && link.color == "E32017")
+        func parsed(_ query: String) -> TrainBoardLink? { URL(string: "beeline://trains?\(query)").flatMap(TrainBoardLink.init(url:)) }
+        let good = "line=central&lineName=Central%20line&mode=tube&from=940GZZLUSTD&fromName=Stratford&to=940GZZLUGTH&toName=Gants%20Hill"
+        #expect(parsed(good)?.line == "Central line", "the line's name when there's no pill")
+        #expect(parsed(good.replacingOccurrences(of: "mode=tube", with: "mode=bus")) == nil)
+        #expect(parsed(good.replacingOccurrences(of: "from=940GZZLUSTD", with: "from=..%2F..%2Fx")) == nil)
+        #expect(parsed(good.replacingOccurrences(of: "toName=Gants%20Hill", with: "toName=")) == nil)
+        #expect(parsed(good + "&color=zzzzzz")?.color == nil)
+        #expect(URL(string: "beeline://elsewhere?\(good)").flatMap(TrainBoardLink.init(url:)) == nil)
+        var local = attributes
+        local.follow = nil
+        #expect(local.boardURL == nil, "nothing to open for a line TfL has no times for")
+    }
+
+    /// The board, as the station's says it: the trains that go where you get off, and every platform.
+    @Test func stratfordsBoardKnowsWhichTrainsGoToGantsHill() throws {
+        let route = try TfLLines.parseRoute(ProviderParsingTests.fixture("tfl-sequence-central"))
+        let trains = try TrainBoardProvider.parseArrivals(ProviderParsingTests.fixture("tfl-arrivals-central"))
+        #expect(trains.first?.destination == "West Ruislip")
+        #expect(trains.first?.platform == "1" && trains.first?.direction == "Outer Rail")
+        #expect(trains.first?.location == "Approaching Gants Hill")
+        let now = Date(timeIntervalSince1970: 1_795_634_146)
+        let west = NextTrainAttributes.Follow(line: .init(id: "central", name: "Central line"), mode: "tube",
+                                              from: .init(id: "940GZZLURBG", name: "Redbridge"), to: .init(id: "940GZZLULVT", name: "Liverpool Street"))
+        let board = TrainBoardProvider.board(trains, follow: west, sequences: route.sequences, stations: route.stations.map(\.ids), now: now)
+        #expect(board.yours.map(\.destination) == ["West Ruislip", "Ealing Broadway"], "not the ones round the Hainault loop")
+        #expect(board.trains.contains { $0.destination == "Hainault via Newbury Park" && $0.callsThere == false })
+        #expect(board.platforms.first?.name == "Outer Rail - Platform 1", "your platform first")
+        let state = TrainBoardProvider.state(board, keeping: .init(trains: [], notice: "Severe delays", updated: 0, live: true))
+        #expect(state.trains.map(\.to) == ["West Ruislip", "Ealing Broadway"])
+        #expect(state.notice == "Severe delays", "the server's trouble stays")
+    }
+
+    @Test func elizabethLineBoardsHaveTheTimetable() throws {
+        let trains = try TrainBoardProvider.parseDepartures(ProviderParsingTests.fixture("tfl-departures-elizabeth"))
+        #expect(!trains.isEmpty)
+        #expect(trains.allSatisfy { $0.scheduled != nil && !$0.destination.hasSuffix("Station") })
+        #expect(trains.contains { $0.late != nil })
+        #expect(TrainBoardProvider.place("Abbey Wood (London) Rail Station") == "Abbey Wood")
+        #expect(TrainBoardProvider.place("Check Front of Train") == nil)
+        #expect(TrainBoardProvider.platform("Westbound - Platform Unknown") == nil)
+        #expect(TrainBoardProvider.platform("Platform B") == "B")
+        #expect(TrainBoardProvider.date("2026-11-25T19:24:00") == Date(timeIntervalSince1970: 1_795_634_640), "TfL's times are UTC when they don't say")
+        let status = TrainBoardProvider.parseStatus(Data(#"[{"lineStatuses":[{"statusSeverity":6,"statusSeverityDescription":"Severe Delays","reason":"Central Line: Severe delays due to train cancellations."}]}]"#.utf8))
+        #expect(status?.summary == "Severe Delays" && status?.severity == 6)
+        #expect(TrainBoardProvider.parseStatus(Data(#"[{"lineStatuses":[{"statusSeverity":10,"statusSeverityDescription":"Good Service"}]}]"#.utf8)) == nil)
     }
 
     /// An older server says the notice alone; a stretch that isn't one is the whole ride.
@@ -82,6 +150,7 @@ struct NextTrainTests {
         #expect(state.trains.map { ($0.at - now.timeIntervalSince1970) / 60 } == [4, 6, 12, 15])
         #expect(state.trains[1].cancelled)
         #expect(state.trains[2].late == 3)
+        #expect(state.trains[0].to == "Ealing Broadway", "where each goes, from the board's headsign")
         #expect(state.live, "a live time among them")
         #expect(state.updated == now.timeIntervalSince1970)
     }

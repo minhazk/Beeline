@@ -1,11 +1,13 @@
 import ActivityKit
 import Foundation
 
-/// The next few trains from one station, on the Lock Screen and in the Dynamic Island. Started
-/// from a line near you, a departure board, a journey, or by the alerts server at a saved line's
-/// travel times; kept up to date by that server's pushes (worker/src/activities.ts), which write
-/// this same JSON: `BeelineTests/Fixtures/next-train-contract.json`. So times are seconds since
-/// 1970, not `Date`s. Compiled into both the app and the widget extension.
+/// The next few trains from one station, on the Lock Screen and in the Dynamic Island: where each
+/// is going, from which platform, and in how long, as the station's board says it. Started from a
+/// line near you, a departure board, a journey, or by the alerts server at a saved line's travel
+/// times; kept up to date by that server's pushes (worker/src/activities.ts), which write this
+/// same JSON: `BeelineTests/Fixtures/next-train-contract.json`. So times are seconds since 1970,
+/// not `Date`s. A tap opens the station's whole board in Beeline (`boardURL`). Compiled into both
+/// the app and the widget extension.
 struct NextTrainAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         /// Soonest first. The Lock Screen shows the first three still to leave.
@@ -26,8 +28,18 @@ struct NextTrainAttributes: ActivityAttributes {
             var cancelled: Bool
             /// Minutes behind the timetable, when it's at least one.
             var late: Int?
+            /// Where it's going, as the station's board says it: "Hainault via Newbury Park".
+            var to: String?
+            /// Which platform: "2", "B".
+            var platform: String?
 
             var date: Date { Date(timeIntervalSince1970: at) }
+
+            /// "Due", "1 min", "6 min", as a platform's board counts down.
+            func minutes(at now: Date) -> String {
+                let minutes = Int(date.timeIntervalSince(now) / 60)
+                return minutes < 1 ? "Due" : "\(minutes) min"
+            }
         }
 
         struct Trouble: Codable, Hashable {
@@ -57,6 +69,15 @@ struct NextTrainAttributes: ActivityAttributes {
                 if said.contains("minor") || severity == "minor" { return "Minor" }
                 return severity == "closed" ? "Closed" : "Delays"
             }
+        }
+
+        /// The trouble in one line: "Severe delays · Leytonstone – Hainault · Train cancellations".
+        var troubleLine: String? {
+            guard let notice else { return nil }
+            var parts = [notice]
+            if let from = trouble?.from, let to = trouble?.to { parts.append("\(from) – \(to)") }
+            if let cause = trouble?.cause { parts.append(cause) }
+            return parts.joined(separator: " · ")
         }
 
         /// The trains still to leave at `now` (one leaving this moment counts), soonest first.
@@ -98,4 +119,62 @@ struct NextTrainAttributes: ActivityAttributes {
     var follow: Follow?
     /// When it goes, seconds since 1970.
     var ends: Double
+    /// The server's reference for one it started and keeps up to date on a broadcast channel, so the
+    /// app can tell it when it's been dismissed. Nil for one started on the phone.
+    var ref: String?
+
+    /// Beeline's board for this station and line (`beeline://trains?…`), which a tap opens. Nil
+    /// without TfL's ids for it.
+    var boardURL: URL? { follow.flatMap { TrainBoardLink(follow: $0, line: line, color: color).url } }
+}
+
+/// What the Live Activity's tap asks Beeline to open: one station's trains on one TfL line, and
+/// which of them go where you get off. Anything can open a `beeline://` link, so what one says is
+/// checked before it's used.
+struct TrainBoardLink: Hashable, Sendable, Identifiable {
+    var follow: NextTrainAttributes.Follow
+    /// As the line's pill says it: "Central".
+    var line: String
+    /// Hex.
+    var color: String?
+
+    var id: String { "\(follow.line.id)|\(follow.from.id)|\(follow.to.id)" }
+
+    static let modes: Set<String> = ["tube", "dlr", "elizabeth-line", "overground", "tram"]
+
+    var url: URL? {
+        var components = URLComponents()
+        components.scheme = "beeline"
+        components.host = "trains"
+        components.queryItems = [
+            URLQueryItem(name: "line", value: follow.line.id), URLQueryItem(name: "lineName", value: follow.line.name),
+            URLQueryItem(name: "pill", value: line), URLQueryItem(name: "mode", value: follow.mode),
+            URLQueryItem(name: "from", value: follow.from.id), URLQueryItem(name: "fromName", value: follow.from.name),
+            URLQueryItem(name: "to", value: follow.to.id), URLQueryItem(name: "toName", value: follow.to.name),
+        ] + (color.map { [URLQueryItem(name: "color", value: $0)] } ?? [])
+        return components.url
+    }
+
+    init(follow: NextTrainAttributes.Follow, line: String, color: String?) {
+        (self.follow, self.line, self.color) = (follow, line, color)
+    }
+
+    /// A link this app made, or nil.
+    init?(url: URL) {
+        guard url.scheme == "beeline", url.host == "trains",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+        let id = /^[A-Za-z0-9-]{1,40}$/, stop = /^[A-Za-z0-9|]{3,80}$/
+        func name(_ key: String) -> String? {
+            guard let text = value(key)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, text.count <= 60,
+                  !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+            return text
+        }
+        guard let line = value("line"), line.wholeMatch(of: id) != nil, let mode = value("mode"), Self.modes.contains(mode),
+              let from = value("from"), from.wholeMatch(of: stop) != nil, let to = value("to"), to.wholeMatch(of: stop) != nil,
+              let lineName = name("lineName"), let fromName = name("fromName"), let toName = name("toName") else { return nil }
+        let color = value("color").flatMap { $0.wholeMatch(of: /^[0-9A-Fa-f]{6}$/) != nil ? $0 : nil }
+        self.init(follow: .init(line: .init(id: line, name: lineName), mode: mode, from: .init(id: from, name: fromName), to: .init(id: to, name: toName)),
+                  line: name("pill") ?? lineName, color: color)
+    }
 }

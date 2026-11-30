@@ -22,6 +22,8 @@ export interface Prediction {
   cancelled: boolean;
   /** Where it ends: TfL's id for the station. */
   destination?: string;
+  /** What the platform's board calls it: "Hainault via Newbury Park", "Shenfield". */
+  name?: string;
   platform: string;
 }
 
@@ -32,6 +34,10 @@ export interface Train {
   cancelled: boolean;
   /** Minutes behind the timetable, when it's at least one. */
   late?: number;
+  /** Where it's going, as the station's board says it: "Hainault via Newbury Park". */
+  to?: string;
+  /** Which platform, as the station says it: "2", "B". */
+  platform?: string;
 }
 
 const boards = (mode: string) => mode === "elizabeth-line" || mode === "overground";
@@ -49,13 +55,28 @@ const time = (s: unknown): number | undefined => {
 
 type Json = Record<string, any>;
 
+/** "Heathrow Terminal 4 Rail Station" → "Heathrow Terminal 4"; "Abbey Wood (London)" → "Abbey Wood". */
+export function placeName(s: unknown): string | undefined {
+  if (typeof s !== "string") return undefined;
+  const name = s.replace(/\s+(Underground|Rail|DLR|Tram|Overground)?\s*Station$/i, "").replace(/\s*\(London\)$/i, "").replace(/\s+/g, " ").trim();
+  if (!name || /check front of train/i.test(name)) return undefined;
+  return name.length > 32 ? `${name.slice(0, 31).trimEnd()}…` : name;
+}
+
+/** "Outer Rail - Platform 1" → "1"; "Platform B" → "B". Nothing for one TfL doesn't know. */
+export function platformName(s: string): string | undefined {
+  const match = /platform\s+([A-Za-z0-9]{1,3})\b/i.exec(s);
+  return match && !/^(un|tb)/i.test(match[1]) ? match[1].toUpperCase() : undefined;
+}
+
 /** Line/{id}/Arrivals: when each train is expected, nothing about the timetable. */
 export function parseArrivals(json: unknown): Prediction[] {
   if (!Array.isArray(json)) return [];
   return json.flatMap((a: Json): Prediction[] => {
     const at = time(a.expectedArrival);
     if (at === undefined) return [];
-    return [{ at, cancelled: false, destination: a.destinationNaptanId || undefined, platform: String(a.platformName ?? "") }];
+    const name = placeName(a.towards) ?? placeName(a.destinationName);
+    return [{ at, cancelled: false, destination: a.destinationNaptanId || undefined, ...(name ? { name } : {}), platform: String(a.platformName ?? "") }];
   });
 }
 
@@ -68,7 +89,8 @@ export function parseDepartures(json: unknown): Prediction[] {
     if (scheduled === undefined) return [];
     const cancelled = d.departureStatus === "Cancelled";
     const at = cancelled ? scheduled : time(d.estimatedTimeOfDeparture) ?? scheduled;
-    return [{ at, scheduled, cancelled, destination: d.destinationNaptanId || undefined, platform: String(d.platformName ?? "") }];
+    const name = placeName(d.destinationName);
+    return [{ at, scheduled, cancelled, destination: d.destinationNaptanId || undefined, ...(name ? { name } : {}), platform: String(d.platformName ?? "") }];
   });
 }
 
@@ -106,7 +128,8 @@ export function nextTrains(predictions: Prediction[], follow: Segment, map: Line
     if (kept.some((k) => k.destination === p.destination && k.platform === p.platform && k.scheduled === p.scheduled && Math.abs(k.at - p.at) < 30_000)) continue;
     kept.push(p);
     const late = p.scheduled !== undefined && !p.cancelled ? Math.round((p.at - p.scheduled) / 60_000) : 0;
-    trains.push({ at: Math.round(p.at / 1000), cancelled: p.cancelled, ...(late >= 1 ? { late } : {}) });
+    const platform = platformName(p.platform);
+    trains.push({ at: Math.round(p.at / 1000), cancelled: p.cancelled, ...(late >= 1 ? { late } : {}), ...(p.name ? { to: p.name } : {}), ...(platform ? { platform } : {}) });
     if (trains.length >= count) break;
   }
   return trains;

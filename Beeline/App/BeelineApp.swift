@@ -29,23 +29,32 @@ struct BeelineApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(settings)
-                .environment(places)
-                .environment(location)
-                .environment(AlertStore.shared)
-                .tint(Theme.tint)
-                .task {
-                    AlertStore.shared.resume()
-                    #if DEBUG
-                    if Demo.showsNextTrain { await Demo.startNextTrain() }
-                    #endif
-                }
-                // Notifications turned off or on in Settings while Beeline waited in the
-                // background: the server's copy follows as soon as it's back in front.
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Task { await AlertStore.shared.refreshPermission() } }
-                }
+            #if DEBUG
+            // `-demoCards`: the next-train Live Activity as the Lock Screen draws it, several ways.
+            if Demo.showsCards { LiveActivityGallery() } else { app }
+            #else
+            app
+            #endif
         }
+    }
+
+    private var app: some View {
+        RootView()
+            .environment(settings)
+            .environment(places)
+            .environment(location)
+            .environment(AlertStore.shared)
+            .tint(Theme.tint)
+            .task {
+                AlertStore.shared.resume()
+                #if DEBUG
+                if Demo.showsNextTrain { await Demo.startNextTrain() }
+                #endif
+            }
+            // Notifications turned off or on in Settings while Beeline waited in the
+            // background: the server's copy follows as soon as it's back in front.
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await AlertStore.shared.refreshPermission() } }
+            }
     }
 }

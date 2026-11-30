@@ -30,13 +30,17 @@ afterEach(() => { globalThis.fetch = realFetch; forgetLineMaps(); });
 test("what the server sends is what the app decodes", () => {
   const { attributes, "content-state": state } = contract();
   const follow = followFor(commute, commute.windows[0])!;
-  assert.deepEqual(Object.keys(attributesFor(commute, follow, attributes.ends * 1000)).sort(), Object.keys(attributes).sort());
-  assert.deepEqual({ ...attributesFor(commute, follow, attributes.ends * 1000), key: attributes.key }, attributes);
-  const push = startPush(attributes, state, NOW).payload.aps as Record<string, any>;
+  assert.deepEqual(Object.keys(attributesFor(commute, follow, attributes.ends * 1000, attributes.ref)).sort(), Object.keys(attributes).sort());
+  assert.deepEqual({ ...attributesFor(commute, follow, attributes.ends * 1000, attributes.ref), key: attributes.key }, attributes);
+  assert.equal("ref" in attributesFor(commute, follow, attributes.ends * 1000), false, "only one on a channel has a reference");
+  const push = startPush(attributes, state, NOW, "Y2hhbm5lbA==").payload.aps as Record<string, any>;
   assert.equal(push["attributes-type"], "NextTrainAttributes", "the Swift type's name");
   assert.deepEqual(push["content-state"], state);
   assert.equal(push.alert.title, "Central from Redbridge");
-  assert.equal(push["input-push-token"], 1, "or iOS gives the started one no token for updates");
+  assert.equal(push["input-push-channel"], "Y2hhbm5lbA==", "it listens on its channel");
+  assert.equal(push["input-push-token"], undefined);
+  const old = startPush(attributes, state, NOW).payload.aps as Record<string, any>;
+  assert.equal(old["input-push-token"], 1, "without a channel, or iOS gives the started one no token for updates");
 });
 
 test("a time going back follows the last stretch the other way; whole lines and buses follow nothing", () => {
@@ -52,7 +56,9 @@ test("pushes go out for news only, the train you're after first", () => {
   const train = (minutes: number, extra = {}) => ({ at: s(NOW) + minutes * 60, cancelled: false, ...extra });
   const shown: ContentState = { trains: [train(2), train(8), train(13)], updated: s(NOW), live: true };
   assert.equal(urgency(undefined, shown, NOW), 10);
-  assert.equal(urgency(shown, { ...shown, updated: s(NOW) + 60 }, NOW), 0, "the same trains: nothing");
+  assert.equal(urgency(shown, { ...shown, updated: s(NOW) + 30 }, NOW + 30_000), 0, "the same trains half a minute on: nothing");
+  assert.equal(urgency(shown, { ...shown, updated: s(NOW) + 60 }, NOW + 60_000), 5, "a minute on: each one's minutes are a minute less");
+  assert.equal(urgency({ ...shown, trains: [] }, { ...shown, trains: [], updated: s(NOW) + 60 }, NOW + 60_000), 0, "no trains: nothing to count down");
   assert.equal(urgency(shown, { ...shown, trains: [train(2), train(8.5), train(13)] }, NOW), 0, "under a minute's drift: nothing");
   assert.equal(urgency(shown, { ...shown, trains: [train(4), train(8), train(13)] }, NOW), 10, "yours moved");
   assert.equal(urgency(shown, { ...shown, trains: [train(2, { cancelled: true }), train(8), train(13)] }, NOW), 10, "yours cancelled");
@@ -94,7 +100,7 @@ test("trouble on the way is placed on the ride, with why", () => {
   // News of where it is, with the same few words, is still news.
   const shown: ContentState = { trains: [], notice: "Severe delays", trouble: { severity: "delays", span: [0, 0.5] }, updated: s(NOW), live: true };
   assert.equal(urgency(shown, { ...shown, trouble: { severity: "delays", span: [0, 1] } }, NOW), 5);
-  assert.equal(urgency(shown, { ...shown, updated: s(NOW) + 60 }, NOW), 0);
+  assert.equal(urgency(shown, { ...shown, updated: s(NOW) + 60 }, NOW + 60_000), 0);
 });
 
 test("a saved line starts one when its time begins, once, and not in its last ten minutes", () => {
@@ -132,8 +138,18 @@ async function setup() {
   } as unknown as Env;
   const pushes: { url: string; headers: Record<string, string>; body: any }[] = [];
   const apns = { status: 200, reason: "" };
+  /** Channel requests: made, and taken away. */
+  const channels: { method: string; url: string; headers: Record<string, string> }[] = [];
+  const broadcast = { status: 201, reason: "" };
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
+    if (url.includes("api-manage-broadcast")) {
+      channels.push({ method: init!.method!, url, headers: init!.headers as Record<string, string> });
+      if (init!.method === "DELETE") return new Response(null, { status: 204 });
+      return broadcast.status === 201
+        ? new Response(null, { status: 201, headers: { "apns-channel-id": `Y2hhbm5lbA${channels.length}==` } })
+        : new Response(JSON.stringify({ reason: broadcast.reason }), { status: broadcast.status });
+    }
     if (url.includes("push.apple.com")) {
       pushes.push({ url, headers: init!.headers as Record<string, string>, body: JSON.parse(init!.body as string) });
       return new Response(apns.status === 200 ? "" : JSON.stringify({ reason: apns.reason }), { status: apns.status });
@@ -152,7 +168,7 @@ async function setup() {
     return worker.fetch(new Request(`https://alerts.example.com${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined }), env, {} as ExecutionContext);
   };
   const rows = (sql: string, ...args: unknown[]) => (db.prepare(sql).bind(...args).all() as Promise<{ results: any[] }>).then((r) => r.results);
-  return { env, db, pushes, apns, call, rows };
+  return { env, db, pushes, apns, channels, broadcast, call, rows };
 }
 
 const follow = contract().attributes.follow;
@@ -210,8 +226,11 @@ test("every minute: news is pushed to the Live Activity, sameness isn't, and it 
   assert.equal(push.body.aps["stale-date"], 1795634274 + 30);
 
   pushes.length = 0;
-  assert.deepEqual(await runActivities(env, NOW + 60_000), { followed: 1, sent: 0, started: 0, ended: 0 }, "nothing new");
+  assert.deepEqual(await runActivities(env, NOW + 30_000), { followed: 1, sent: 0, started: 0, ended: 0 }, "nothing new");
   assert.equal(pushes.length, 0);
+  assert.deepEqual(await runActivities(env, NOW + 60_000), { followed: 1, sent: 1, started: 0, ended: 0 }, "a minute on, for the minutes to each");
+  assert.equal(pushes[0].headers["apns-priority"], "5", "not counted against the budget");
+  pushes.length = 0;
 
   assert.deepEqual(await runActivities(env, NOW + 3 * 60_000), { followed: 1, sent: 1, started: 0, ended: 0 }, "the 19:17 has gone");
   assert.deepEqual(pushes[0].body.aps["content-state"].trains.map((t: { at: number }) => t.at), [1795634664]);
@@ -231,29 +250,65 @@ test("a Live Activity the phone has dismissed is forgotten", async () => {
   assert.equal((await rows("SELECT token FROM activities")).length, 0);
 });
 
-test("at a saved line's travel time the server starts the Live Activity, once", async () => {
-  const { env, db, pushes, call, rows } = await setup();
+test("at a saved line's travel time the server starts the Live Activity on a channel of its own, once, and keeps it up to date", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { env, db, pushes, channels, call, rows } = await setup();
   const registration = { environment: "sandbox", timeZone: "Europe/London", alerts: [commute], startToken };
   const reply = await call("PUT", `/v1/devices/${phone}`, mine, registration);
   assert.equal(reply.status, 200, await reply.clone().text());
   assert.equal(db.rows.get(phone)!.start_token, startToken);
 
   assert.deepEqual(await runActivities(env, NOW), { followed: 0, sent: 0, started: 1, ended: 0 });
+  assert.equal(channels[0].method, "POST");
+  assert.equal(channels[0].url, "https://api-manage-broadcast.sandbox.push.apple.com:2195/1/apps/com.cloudslope.beeline/channels");
   const [push] = pushes;
   assert.equal(push.url, `https://api.sandbox.push.apple.com/3/device/${startToken}`);
   assert.equal(push.headers["apns-topic"], "com.cloudslope.beeline.push-type.liveactivity");
   assert.equal(push.body.aps.event, "start");
+  assert.equal(push.body.aps["input-push-channel"], "Y2hhbm5lbA1==");
   assert.equal(push.body.aps.attributes.key, "alert:commute");
+  assert.match(push.body.aps.attributes.ref, /^[0-9a-f]{64}$/);
   assert.equal(push.body.aps.attributes.ends, s(Date.parse("2026-11-25T20:00:00Z")));
-  assert.equal(push.body.aps["content-state"].trains.length, 2);
+  assert.deepEqual(push.body.aps["content-state"].trains.map((t: { to?: string; platform?: string }) => [t.to, t.platform]),
+    [["West Ruislip", "1"], ["Ealing Broadway", "1"]], "where each is going, and from which platform");
+  const [row] = await rows("SELECT token, channel, ends_at FROM activities");
+  assert.deepEqual({ ...row }, { token: push.body.aps.attributes.ref, channel: "Y2hhbm5lbA1==", ends_at: Date.parse("2026-11-25T20:00:00Z") });
 
+  // Kept up to date from the next minute, with nothing from the phone.
   pushes.length = 0;
-  assert.deepEqual(await runActivities(env, NOW + 60_000), { followed: 0, sent: 0, started: 0, ended: 0 }, "not again this evening");
+  assert.deepEqual(await runActivities(env, NOW + 60_000), { followed: 1, sent: 1, started: 0, ended: 0 }, "not started again this evening");
+  assert.equal(pushes[0].url, "https://api.sandbox.push.apple.com/4/broadcasts/apps/com.cloudslope.beeline");
+  assert.equal(pushes[0].headers["apns-channel-id"], "Y2hhbm5lbA1==");
+  assert.equal(pushes[0].headers["apns-push-type"], "liveactivity");
+  assert.equal(pushes[0].body.aps.event, "update");
   assert.deepEqual(JSON.parse((await rows("SELECT started FROM devices"))[0].started), { [`commute@${Date.parse("2026-11-25T19:00:00Z")}`]: Date.parse("2026-11-25T20:00:00Z") });
+
+  // Dismissed on the phone: only its own install can say so, and it ends at the next run, channel and all.
+  assert.equal((await call("DELETE", `/v1/activities/${row.token}`, theirs)).status, 200);
+  assert.equal((await rows("SELECT ends_at FROM activities"))[0].ends_at, Date.parse("2026-11-25T20:00:00Z"));
+  t.mock.timers.setTime(NOW + 90_000);
+  assert.equal((await call("DELETE", `/v1/activities/${row.token}`, mine)).status, 200);
+  pushes.length = 0;
+  assert.deepEqual(await runActivities(env, NOW + 2 * 60_000), { followed: 0, sent: 0, started: 0, ended: 1 });
+  assert.equal(pushes[0].body.aps.event, "end");
+  assert.deepEqual(channels.map((c) => [c.method, c.headers["apns-channel-id"]]), [["POST", undefined], ["DELETE", "Y2hhbm5lbA1=="]]);
+  assert.equal((await rows("SELECT token FROM activities")).length, 0);
 
   // A registration without the token (notifications reset) stops the starts.
   await call("PUT", `/v1/devices/${phone}`, mine, { ...registration, startToken: undefined });
   assert.equal(db.rows.get(phone)!.start_token, null);
+});
+
+test("without the Broadcast capability a start asks the phone for a token, as before, and channels aren't asked for again soon", async () => {
+  const { env, db, pushes, channels, broadcast, call, rows } = await setup();
+  Object.assign(broadcast, { status: 400, reason: "FeatureNotEnabled" });
+  const alerts = [commute, { ...commute, id: "other" }];
+  assert.equal((await call("PUT", `/v1/devices/${phone}`, mine, { environment: "sandbox", timeZone: "Europe/London", alerts, startToken })).status, 200);
+  assert.deepEqual(await runActivities(env, NOW), { followed: 0, sent: 0, started: 2, ended: 0 });
+  assert.equal(channels.length, 1, "asked once");
+  assert.deepEqual(pushes.map((p) => [p.body.aps["input-push-token"], p.body.aps["input-push-channel"], p.body.aps.attributes.ref]), [[1, undefined, undefined], [1, undefined, undefined]]);
+  assert.equal((await rows("SELECT token FROM activities")).length, 0, "the phone registers it with its token");
+  assert.ok(await db.prepare("SELECT 1 FROM meta WHERE key = 'no_channels:sandbox'").first());
 });
 
 test("one run at a time, and trouble TfL didn't say this time keeps its notice", async () => {

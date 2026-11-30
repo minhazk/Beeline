@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseLineMap } from "../src/linemap.ts";
-import { callsAt, nextTrains, parseArrivals, parseDepartures, trainsURL } from "../src/trains.ts";
+import { callsAt, nextTrains, parseArrivals, parseDepartures, placeName, platformName, trainsURL } from "../src/trains.ts";
 import type { Segment } from "../src/types.ts";
 import { fixture } from "./helpers.ts";
 
@@ -62,4 +62,18 @@ test("a train TfL gives no destination for counts on a platform the others going
     { at: at(-2), cancelled: false, destination: "940GZZLUWRP", platform: "Outer Rail - Platform 1" },
   ], follow, central, NOW);
   assert.deepEqual(trains.map((t) => clock(t.at)), ["19:17", "19:20"], "one train listed twice is one; gone ones are gone");
+});
+
+test("each train says where it's going and from which platform, as the station's board does", () => {
+  const trains = nextTrains(parseArrivals(fixture("tfl-arrivals-central.json")), ride("central", "Central line", "tube", ["940GZZLURBG", "Redbridge"], ["940GZZLUNBP", "Newbury Park"]), central, NOW);
+  assert.deepEqual(trains.map((t) => [t.to, t.platform]).slice(0, 2), [["Hainault via Newbury Park", "2"], ["Hainault via Newbury Park", "2"]]);
+  const east = nextTrains(parseDepartures(fixture("tfl-departures-elizabeth.json")), ride("elizabeth", "Elizabeth line", "elizabeth-line", ["910GPADTLL", "Paddington"], ["910GLIVSTLL", "Liverpool Street"]), elizabeth, NOW, 1);
+  assert.match(east[0].to ?? "", /^[A-Z][A-Za-z ]+$/, "no \"Rail Station\" on the end");
+  assert.equal(placeName("Heathrow Terminal 4 Rail Station"), "Heathrow Terminal 4");
+  assert.equal(placeName("Abbey Wood (London) Rail Station"), "Abbey Wood");
+  assert.equal(placeName("Check Front of Train"), undefined);
+  assert.equal(platformName("Outer Rail - Platform 1"), "1");
+  assert.equal(platformName("Platform B"), "B");
+  assert.equal(platformName("Westbound - Platform Unknown"), undefined);
+  assert.equal(platformName("Platform TBC"), undefined);
 });

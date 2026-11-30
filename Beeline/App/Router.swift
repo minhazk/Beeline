@@ -37,6 +37,13 @@ final class Router {
         let destination: String
     }
     var tripNotice: TripNotice?
+    /// A station's board, opened by a tap on the next-train Live Activity.
+    var trainBoard: TrainBoardLink?
+
+    /// A `beeline://` link: the Live Activity's tap. Anything else is left alone.
+    func open(_ url: URL) {
+        if let link = TrainBoardLink(url: url) { trainBoard = link }
+    }
 
     var trip: LiveTrip? {
         didSet {

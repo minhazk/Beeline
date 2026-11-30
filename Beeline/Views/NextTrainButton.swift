@@ -18,7 +18,7 @@ struct NextTrainButton: View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
                 if on {
-                    trains.stop()
+                    trains.stop(key)
                     return
                 }
                 starting = true
