@@ -74,6 +74,8 @@
 	<string>$(TFL_APP_KEY)</string>
 	<key>BeelineAlertsURL</key>
 	<string>$(BEELINE_ALERTS_URL)</string>
+	<key>BeelinePreviousAlertsURL</key>
+	<string>$(BEELINE_PREVIOUS_ALERTS_URL)</string>
 	<key>BeelineAlertsToken</key>
 	<string>$(BEELINE_ALERTS_TOKEN)</string>
 	<key>BeelineContact</key>

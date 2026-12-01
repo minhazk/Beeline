@@ -88,7 +88,7 @@ struct AlertStoreTests {
 
     func store(secrets: Secrets = Secrets(), wire: Wire = Wire(), registered: Bool = true,
                builtIn: (String, String)? = ("https://built.example.com", "built-token"),
-               defaults existingDefaults: UserDefaults? = nil, permission: Permission = Permission()) -> AlertStore {
+               previousURL: String? = nil, defaults existingDefaults: UserDefaults? = nil, permission: Permission = Permission()) -> AlertStore {
         let name = "AlertStoreTests.\(UUID().uuidString)"
         let defaults = existingDefaults ?? UserDefaults(suiteName: name)!
         if defaults.object(forKey: "alerts") == nil {
@@ -100,6 +100,7 @@ struct AlertStoreTests {
         var deps = AlertStore.Dependencies()
         deps.secrets = secrets
         deps.defaults = defaults
+        deps.previousURL = previousURL
         deps.builtInURL = builtIn?.0
         deps.builtInToken = builtIn?.1
         deps.transport = { try await wire.send($0) }
@@ -581,6 +582,31 @@ struct AlertStoreTests {
         #expect(self.store(secrets: secrets, builtIn: nil).server == nil)
         secrets.locked = [AlertStore.choiceAccount]
         #expect(self.store(secrets: secrets).server == nil, "an unreadable choice never falls back to stale fields")
+    }
+
+    @Test func hostnameMigrationPreservesDeviceOwnershipAndPendingCleanup() async throws {
+        let secrets = Secrets(), wire = Wire()
+        let defaults = Self.defaults(with: [Self.validAlert()])
+        let old = AlertServer(url: URL(string: "https://old.example")!, token: "phone", isBuiltIn: false)
+        let new = "https://new.example"
+        let identity = String(repeating: "a", count: 43)
+        secrets.items[old.secretAccount] = identity
+        let stored: [String: Any] = ["url": old.url.absoluteString, "token": old.token, "isBuiltIn": false]
+        let choice: [String: Any] = ["url": old.url.absoluteString, "token": old.token, "held": stored,
+                                     "removals": [["server": stored, "pushToken": "former"]]]
+        secrets.items[AlertStore.choiceAccount] = String(decoding: try JSONSerialization.data(withJSONObject: choice), as: UTF8.self)
+        defaults.set(old.url.absoluteString, forKey: "alerts.heldBy")
+        defaults.set(Self.pushToken, forKey: "alerts.registered")
+        let store = self.store(secrets: secrets, wire: wire, builtIn: (new, "phone"), previousURL: old.url.absoluteString, defaults: defaults)
+        #expect(store.enteredURL == new)
+        #expect(defaults.string(forKey: "alerts.registered") == Self.pushToken)
+        #expect(defaults.string(forKey: "alerts.heldBy") == new)
+        store.resume()
+        await store.waitForSync()
+        let cleanup = try #require(wire.requests.first { $0.httpMethod == "DELETE" })
+        #expect(cleanup.url?.host == "new.example")
+        #expect(cleanup.value(forHTTPHeaderField: "X-Device-Secret") == identity)
+        #expect(wire.to("old.example").isEmpty)
     }
 
     @Test func onlyTheConfiguredLegacyTenantInheritsItsSecret() async throws {
