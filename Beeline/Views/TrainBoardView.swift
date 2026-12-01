@@ -66,10 +66,14 @@ struct TrainBoardView: View {
     }
 
     private func load() async {
+        let follow = follow
         async let status = TrainBoardProvider.status(follow.line.id, appKey: appKey)
         do {
-            board = try await TrainBoardProvider.load(follow, appKey: appKey)
+            let latest = try await TrainBoardProvider.load(follow, appKey: appKey)
+            guard !Task.isCancelled, latest.updated >= (board?.updated ?? .distantPast) else { return }
+            board = latest
             failed = false
+            await NextTrains.shared.updateFromBoard(latest, link: link, destination: follow.destination)
         } catch {
             failed = true
         }

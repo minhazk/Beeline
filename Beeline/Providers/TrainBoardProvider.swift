@@ -45,6 +45,7 @@ struct TrainBoard: Hashable, Sendable {
 
     var trains: [Train]
     var updated: Date
+    var hasRoute: Bool
 
     /// The trains that go where you get off, soonest first. One TfL doesn't say the end of counts
     /// when it's on a platform the others going your way use.
@@ -164,6 +165,7 @@ enum TrainBoardProvider {
             return stations.first { !given.isDisjoint(with: $0) }.map(Set.init) ?? given
         }
         let from = ids(follow.from.id), to = ids(follow.to.id)
+        let hasRoute = sequences.contains { $0.contains(where: from.contains) && $0.contains(where: to.contains) }
         var kept: [TrainBoard.Train] = []
         for var train in trains.sorted(by: { $0.expected < $1.expected }) where train.expected > now.addingTimeInterval(-30) {
             // Predictions sometimes list one train twice, under two vehicle ids.
@@ -172,7 +174,7 @@ enum TrainBoardProvider {
             train.callsThere = train.destinationID.flatMap { callsAt(sequences, from: from, to: to, end: ids($0)) }
             kept.append(train)
         }
-        return TrainBoard(trains: kept, updated: now)
+        return TrainBoard(trains: kept, updated: now, hasRoute: hasRoute)
     }
 
     /// Whether a train from `from` that ends at `end` calls at `to` on the way, on any of the

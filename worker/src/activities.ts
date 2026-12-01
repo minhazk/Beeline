@@ -66,6 +66,7 @@ export interface Attributes {
 
 const sec = (ms: number) => Math.floor(ms / 1000);
 const MINUTE = 60_000;
+const PREDICTION_LIFETIME = 2 * MINUTE;
 
 // MARK: What to show
 
@@ -171,11 +172,13 @@ export function urgency(before: ContentState | undefined, after: ContentState, n
   return 0;
 }
 
-/** When the phone should stop trusting what it shows: just after the first train leaves, or
- * in ten minutes when there's none. */
+/** Mark the card stale when the first displayed train leaves or the live predictions age out.
+ * Keep this in sync with NextTrainAttributes.ContentState.staleDate. */
 export function staleDate(state: ContentState, now: number): number {
-  const first = state.trains.find((t) => t.at * 1000 > now);
-  return Math.min(first ? first.at + 30 : sec(now) + 600, sec(now) + 15 * 60);
+  const first = state.trains.find((t) => t.at * 1000 >= now - 15_000);
+  const departureDeadline = first ? first.at + 30 : sec(now) + 600;
+  const freshnessDeadline = state.live && state.trains.length ? state.updated + sec(PREDICTION_LIFETIME) : sec(now) + 15 * 60;
+  return Math.min(departureDeadline, freshnessDeadline);
 }
 
 export function updatePush(state: ContentState, priority: 5 | 10, now: number): Push {

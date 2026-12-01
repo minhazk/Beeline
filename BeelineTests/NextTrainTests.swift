@@ -25,7 +25,7 @@ struct NextTrainTests {
         let names = ["Woodford via Hainault", "Hainault", "Hainault via Newbury Park"]
         let board = TrainBoard(trains: names.map {
             .init(id: $0, expected: .now, cancelled: false, destination: $0, platformName: "3", callsThere: true)
-        }, updated: .now)
+        }, updated: .now, hasRoute: true)
         #expect(board.matching("Hainault").map(\.destination) == Array(names.suffix(2)))
         #expect(TrainBoardProvider.state(board, keeping: nil, destination: follow.destination).trains.map(\.to) == [names[2]])
         #expect(board.matching(nil).count == 3)
@@ -94,12 +94,14 @@ struct NextTrainTests {
         let west = NextTrainAttributes.Follow(line: .init(id: "central", name: "Central line"), mode: "tube",
                                               from: .init(id: "940GZZLURBG", name: "Redbridge"), to: .init(id: "940GZZLULVT", name: "Liverpool Street"))
         let board = TrainBoardProvider.board(trains, follow: west, sequences: route.sequences, stations: route.stations.map(\.ids), now: now)
+        #expect(board.hasRoute)
         #expect(board.yours.map(\.destination) == ["West Ruislip", "Ealing Broadway"], "not the ones round the Hainault loop")
         #expect(board.trains.contains { $0.destination == "Hainault via Newbury Park" && $0.callsThere == false })
         #expect(board.platforms.first?.name == "Outer Rail - Platform 1", "your platform first")
         let state = TrainBoardProvider.state(board, keeping: .init(trains: [], notice: "Severe delays", updated: 0, live: true))
         #expect(state.trains.map(\.to) == ["West Ruislip", "Ealing Broadway"])
         #expect(state.notice == "Severe delays", "the server's trouble stays")
+        #expect(!TrainBoardProvider.board(trains, follow: west, sequences: [], stations: [], now: now).hasRoute)
     }
 
     @Test func elizabethLineBoardsHaveTheTimetable() throws {
@@ -147,8 +149,20 @@ struct NextTrainTests {
         #expect(state.upcoming(at: first.addingTimeInterval(-60)).count == 3)
         #expect(state.upcoming(at: first.addingTimeInterval(10)).count == 3, "one leaving this moment still counts")
         #expect(state.upcoming(at: first.addingTimeInterval(60)).map(\.at) == Array(state.trains.dropFirst().map(\.at)))
-        #expect(state.staleDate(after: first.addingTimeInterval(-60)) == first.addingTimeInterval(30))
-        #expect(state.staleDate(after: first.addingTimeInterval(-3600)) == first.addingTimeInterval(-3600 + 15 * 60), "never more than a quarter of an hour")
+    }
+
+    @Test func predictionsGoStaleWhenTheFirstVisibleTrainLeavesOrTheSnapshotAgesOut() {
+        let now = Date(timeIntervalSince1970: 1000)
+        var state = NextTrainAttributes.ContentState(
+            trains: [.init(at: 990, cancelled: false), .init(at: 1240, cancelled: false)],
+            updated: 1000, live: true)
+        #expect(state.staleDate(after: now) == now.addingTimeInterval(20), "the train still showing as Due counts")
+        state.trains.removeFirst()
+        #expect(state.staleDate(after: now) == now.addingTimeInterval(120))
+        #expect(!state.hasOutdatedPredictions(at: now.addingTimeInterval(119)))
+        #expect(state.hasOutdatedPredictions(at: now.addingTimeInterval(120)))
+        state.live = false
+        #expect(state.staleDate(after: now) == now.addingTimeInterval(270), "a timetable can still be valid")
     }
 
     @Test func aBoardBecomesTheNextTrains() {

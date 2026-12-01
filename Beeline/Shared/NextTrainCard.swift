@@ -12,6 +12,7 @@ struct NextTrainLockScreen: View {
         let now = Date.now
         let trains = state.upcoming(at: now)
         let next = trains.first { !$0.cancelled }
+        let outdated = isStale || state.hasOutdatedPredictions(at: now)
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 NextTrainLinePill(attributes: attributes)
@@ -20,12 +21,12 @@ struct NextTrainLockScreen: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                 Spacer(minLength: 4)
-                TrainFreshness(state: state, isStale: isStale)
+                TrainFreshness(state: state, isStale: outdated)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(attributes.towards.map { "\(attributes.line) from \(attributes.stop) to \($0)" } ?? "\(attributes.line) from \(attributes.stop)")
             if trains.isEmpty {
-                Text(isStale ? "Open Beeline for the latest trains" : "No trains for now")
+                Text(outdated ? "Open Beeline for the latest trains" : "No trains for now")
                     .font(.subheadline)
                     .foregroundStyle(Palette.secondaryLabel)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -55,21 +56,21 @@ struct NextTrainRow: View {
     var isNext: Bool
     /// The Dynamic Island's narrower rows: no clock time.
     var compact: Bool
+    @ScaledMetric(relativeTo: .body) private var countdownWidth = 52.0
 
     var body: some View {
         let color = Palette.line(attributes.color) ?? Palette.accent
         let warn = train.cancelled || train.late != nil
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+        HStack(spacing: 7) {
             Capsule()
                 .fill(train.cancelled ? Palette.hairline : color)
                 .frame(width: 4, height: isNext ? 15 : 12)
-                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
             Text(train.to ?? attributes.towards ?? "Train")
                 .font(isNext ? .callout.weight(.semibold) : .subheadline)
                 .foregroundStyle(train.cancelled ? Palette.secondaryLabel : Palette.label)
                 .strikethrough(train.cancelled)
                 .lineLimit(1)
-                .layoutPriority(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if let platform = train.platform {
                 Text("Plat \(platform)")
                     .font(.caption2.weight(.semibold))
@@ -77,7 +78,6 @@ struct NextTrainRow: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            Spacer(minLength: 2)
             if !compact {
                 Text(train.date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
                     .font(.caption.monospacedDigit())
@@ -86,18 +86,18 @@ struct NextTrainRow: View {
             }
             Group {
                 if train.cancelled {
-                    Text("Cancelled")
+                    Text("Cancelled").fixedSize()
                 } else if isNext {
                     TrainCountdown(train: train)
+                        .frame(width: countdownWidth, alignment: .trailing)
                 } else {
-                    Text(train.minutes(at: now))
+                    Text(train.minutes(at: now)).fixedSize()
                 }
             }
             .font(isNext ? .body.weight(.bold) : .subheadline.weight(.semibold))
             .monospacedDigit()
             .foregroundStyle(warn ? Palette.warning : Palette.label)
-            .frame(minWidth: 52, alignment: .trailing)
-            .fixedSize()
+            .frame(minWidth: countdownWidth, alignment: .trailing)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
@@ -124,6 +124,7 @@ struct TrainCountdown: View {
         } else {
             Text(timerInterval: now...train.date, countsDown: true, showsHours: false)
                 .monospacedDigit()
+                .lineLimit(1)
                 .multilineTextAlignment(.trailing)
         }
     }
@@ -136,7 +137,7 @@ struct TrainFreshness: View {
 
     var body: some View {
         let updated = Date(timeIntervalSince1970: state.updated)
-        if isStale, updated.timeIntervalSinceNow < -3 * 60 {
+        if isStale {
             Label {
                 Text(updated, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)).monospacedDigit()
             } icon: {
@@ -144,6 +145,7 @@ struct TrainFreshness: View {
             }
             .font(.caption)
             .foregroundStyle(Palette.secondaryLabel)
+            .fixedSize()
             .accessibilityLabel("Times from \(updated.formatted(date: .omitted, time: .shortened))")
         } else if state.live {
             HStack(spacing: 4) {
