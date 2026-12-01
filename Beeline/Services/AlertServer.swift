@@ -11,10 +11,11 @@ struct AlertServer: Codable, Equatable, Sendable {
     var isBuiltIn: Bool
 
     enum Problem: Error, Equatable {
-        case notAnAddress, notHTTPS, hasCredentials, noToken, keychainLocked, cannotSave, changeInProgress
+        case retiredAddress, notAnAddress, notHTTPS, hasCredentials, noToken, keychainLocked, cannotSave, changeInProgress
 
         var message: String {
             switch self {
+            case .retiredAddress: "This address has moved. Use the built-in alerts server."
             case .notAnAddress: "That isn't a web address."
             case .notHTTPS: "The address must start with https:// (http only for localhost, while developing)."
             case .hasCredentials: "Put the token in its own field, not in the address."

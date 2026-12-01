@@ -47,6 +47,8 @@ final class AlertStore {
         var secrets: any SecretStore = SystemKeychain()
         var defaults: UserDefaults = .standard
         var builtInURL: String? = AlertStore.builtInURL
+        /// Previous address of this same Worker, set only for a verified hostname migration.
+        var previousURL: String? = Bundle.main.object(forInfoDictionaryKey: "BeelinePreviousAlertsURL") as? String
         var builtInToken: String? = Bundle.main.object(forInfoDictionaryKey: "BeelineAlertsToken") as? String
         var transport: @Sendable (URLRequest) async throws -> (Data, URLResponse) = AlertStore.boundedFetch
         var fillRandomBytes: @Sendable (inout [UInt8]) -> OSStatus = { bytes in
@@ -120,7 +122,7 @@ final class AlertStore {
     static let urlAccount = "alerts.server.url", tokenAccount = "alerts.server.token"
     static let choiceAccount = "alerts.server.choice"
     /// Store an empty choice on reset so even a stale pair of legacy items cannot revive it.
-    private struct ServerChoice: Codable {
+    private struct ServerChoice: Codable, Equatable {
         var url = ""
         var token = ""
         var legacySecretOwner: URL?
@@ -132,7 +134,7 @@ final class AlertStore {
     /// The credentials needed to remove a specific former registration live in the same
     /// Keychain item as the new choice, until that server acknowledges its deletion.
     private struct Removal: Codable, Equatable {
-        let server: AlertServer
+        var server: AlertServer
         let pushToken: String
         /// When it was first owed (absent on ones kept by earlier builds).
         var since: Date?
@@ -211,6 +213,7 @@ final class AlertStore {
             choice.legacySecretOwner = AlertServer.resolve(enteredURL: choice.url, enteredToken: choice.token,
                                                           builtInURL: deps.builtInURL, builtInToken: deps.builtInToken)?.url
         }
+        migrateServerAddress()
         server = AlertServer.resolve(enteredURL: choice.url, enteredToken: choice.token,
                                      builtInURL: deps.builtInURL, builtInToken: deps.builtInToken)
         serverLoaded = true
@@ -239,6 +242,27 @@ final class AlertStore {
             }
             forgetRegistration()
         }
+    }
+
+    private var previousAddress: URL? {
+        guard let current = builtInAddress, let text = deps.previousURL,
+              let old = try? AlertServer.address(text), old != current else { return nil }
+        return old
+    }
+
+    /// Both addresses refer to the same database. Retain the registration and retarget any
+    /// pending cleanup before comparing the saved server to the one in this build.
+    private func migrateServerAddress() {
+        guard let old = previousAddress, let current = builtInAddress else { return }
+        var migrated = choice
+        if (try? AlertServer.address(migrated.url)) == old { migrated.url = current.absoluteString }
+        if migrated.legacySecretOwner == old { migrated.legacySecretOwner = current }
+        if migrated.held?.url == old { migrated.held?.url = current }
+        for index in migrated.removals.indices where migrated.removals[index].server.url == old {
+            migrated.removals[index].server.url = current
+        }
+        if migrated != choice, !persist(migrated) { choice = migrated }
+        if heldBy == old.absoluteString { heldBy = current.absoluteString }
     }
 
     /// Notes which server (and invitation) is about to be sent this phone's registration.
@@ -295,17 +319,23 @@ final class AlertStore {
         case .unreadable: throw AlertError.keychainLocked
         default: break
         }
+        var oldAccounts: [String] = []
+        if server.url == builtInAddress, let previous = previousAddress {
+            let former = AlertServer(url: previous, token: server.token, isBuiltIn: true)
+            oldAccounts.append(former.secretAccount)
+            if server.url == choice.legacySecretOwner { oldAccounts.append(former.legacyScopedAccount) }
+        }
         if server.url == choice.legacySecretOwner {
-            var oldAccounts = [server.legacyScopedAccount]
+            oldAccounts.append(server.legacyScopedAccount)
             if server.url == builtInAddress { oldAccounts.append(AlertServer.legacySecretAccount) }
-            for oldAccount in oldAccounts {
-                switch deps.secrets.read(oldAccount) {
-                case .value(let legacy) where legacy.count >= 32:
-                    guard deps.secrets.write(legacy, for: account) else { throw AlertError.keychainLocked }
-                    return legacy
-                case .unreadable: throw AlertError.keychainLocked
-                default: continue
-                }
+        }
+        for oldAccount in oldAccounts {
+            switch deps.secrets.read(oldAccount) {
+            case .value(let legacy) where legacy.count >= 32:
+                guard deps.secrets.write(legacy, for: account) else { throw AlertError.keychainLocked }
+                return legacy
+            case .unreadable: throw AlertError.keychainLocked
+            default: continue
             }
         }
         var bytes = [UInt8](repeating: 0, count: 32)
@@ -330,6 +360,7 @@ final class AlertStore {
             next = AlertServer.resolve(enteredURL: "", enteredToken: "", builtInURL: deps.builtInURL, builtInToken: deps.builtInToken)
         } else {
             let address = try AlertServer.address(url)
+            guard address != previousAddress else { throw .retiredAddress }
             guard !appToken.isEmpty else { throw .noToken }
             next = AlertServer(url: address, token: appToken, isBuiltIn: false)
         }
@@ -868,7 +899,7 @@ final class AlertStore {
     @discardableResult
     func send(_ method: String, path: String, body: Data? = nil, to server: AlertServer) async throws -> Data {
         // Credentials go only to an address this build would take if it were typed in now.
-        guard (try? AlertServer.address(server.url.absoluteString)) != nil else {
+        guard let address = try? AlertServer.address(server.url.absoluteString), address != previousAddress else {
             throw AlertError.server("This alert server's address isn't one Beeline sends to.", status: 0)
         }
         var request = URLRequest(url: server.url.appending(path: "v1/\(path)"))
