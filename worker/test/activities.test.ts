@@ -68,11 +68,13 @@ test("pushes go out for news only, the train you're after first", () => {
   assert.equal(urgency(shown, { ...shown, trains: [train(8), train(13), train(17)] }, NOW + 2.5 * 60_000), 10, "yours has gone");
 });
 
-test("the phone looks again just after the first train leaves", () => {
+test("predictions go stale when the first visible train leaves or the snapshot ages out", () => {
   const state: ContentState = { trains: [{ at: s(NOW) - 10, cancelled: false }, { at: s(NOW) + 240, cancelled: false }], updated: s(NOW), live: true };
-  assert.equal(staleDate(state, NOW), s(NOW) + 270);
+  assert.equal(staleDate(state, NOW), s(NOW) + 20, "a train that still shows as Due counts");
+  assert.equal(staleDate({ ...state, trains: state.trains.slice(1) }, NOW), s(NOW) + 120);
   assert.equal(staleDate({ ...state, trains: [] }, NOW), s(NOW) + 600);
   const aps = updatePush(state, 5, NOW).payload.aps as Record<string, unknown>;
+  assert.equal(aps["stale-date"], s(NOW) + 20);
   assert.deepEqual(Object.keys(aps).sort(), ["content-state", "event", "stale-date", "timestamp"]);
 });
 
@@ -224,7 +226,7 @@ test("every minute: news is pushed to the Live Activity, sameness isn't, and it 
   assert.equal(push.headers["apns-priority"], "10");
   assert.equal(push.body.aps.event, "update");
   assert.deepEqual(push.body.aps["content-state"].trains.map((t: { at: number }) => t.at), [1795634274, 1795634664]);
-  assert.equal(push.body.aps["stale-date"], 1795634274 + 30);
+  assert.equal(push.body.aps["stale-date"], s(NOW) + 120);
 
   pushes.length = 0;
   assert.deepEqual(await runActivities(env, NOW + 30_000), { followed: 1, sent: 0, started: 0, ended: 0 }, "nothing new");

@@ -10,6 +10,8 @@ import Foundation
 /// the app and the widget extension.
 struct NextTrainAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
+        static let predictionLifetime: TimeInterval = 2 * 60
+
         /// Soonest first. The Lock Screen shows the first three still to leave.
         var trains: [Train]
         /// Trouble on the way, in a few words: "Severe delays".
@@ -85,10 +87,18 @@ struct NextTrainAttributes: ActivityAttributes {
             Array(trains.filter { $0.at >= now.timeIntervalSince1970 - 15 }.prefix(count))
         }
 
-        /// When the phone should look again without a push: just after the first train leaves.
+        func hasOutdatedPredictions(at now: Date) -> Bool {
+            live && !trains.isEmpty && now.timeIntervalSince1970 - updated >= Self.predictionLifetime
+        }
+
+        /// Let iOS mark the snapshot stale when the first visible train leaves or the live
+        /// predictions age out. The alerts server uses the same deadline for its pushes.
         func staleDate(after now: Date) -> Date {
-            let first = trains.first { $0.at > now.timeIntervalSince1970 }
-            return min(first.map { $0.date.addingTimeInterval(30) } ?? now.addingTimeInterval(600), now.addingTimeInterval(15 * 60))
+            let departureDeadline = upcoming(at: now, count: 1).first?.date.addingTimeInterval(30) ?? now.addingTimeInterval(600)
+            let freshnessDeadline = live && !trains.isEmpty
+                ? Date(timeIntervalSince1970: updated + Self.predictionLifetime)
+                : now.addingTimeInterval(15 * 60)
+            return min(departureDeadline, freshnessDeadline)
         }
     }
 
@@ -126,8 +136,10 @@ struct NextTrainAttributes: ActivityAttributes {
 
     /// Beeline's board for this station and line (`beeline://trains?…`), which a tap opens. Nil
     /// without TfL's ids for it.
-    var boardURL: URL? { follow.flatMap {
-        TrainBoardLink(follow: $0, line: line, color: color, alertID: key.hasPrefix("alert:") ? String(key.dropFirst(6)) : nil).url
+    var boardURL: URL? { boardLink?.url }
+
+    var boardLink: TrainBoardLink? { follow.map {
+        TrainBoardLink(follow: $0, line: line, color: color, alertID: key.hasPrefix("alert:") ? String(key.dropFirst(6)) : nil)
     } }
 }
 

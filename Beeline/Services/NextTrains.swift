@@ -200,8 +200,7 @@ final class NextTrains {
             // A server without its push key takes the activity but can't show anything on it.
             if reply.pushes != false { serverFollows.insert(id) } else { serverFollows.remove(id) }
             guard let state = reply.state else { return }
-            nonisolated(unsafe) let activity = activity
-            await activity.update(ActivityContent(state: state, staleDate: state.staleDate(after: .now)))
+            await publish(state, to: activity)
         } catch {
             serverFollows.remove(id)
             Self.log.error("Next-train registration failed: \(String(describing: error), privacy: .public)")
@@ -226,11 +225,31 @@ final class NextTrains {
                 }
                 let before = activity.content.state
                 // The server's own up to date; the phone steps in when it has heard nothing for two minutes.
-                let quiet = Date.now.timeIntervalSince1970 - before.updated > 120
+                let quiet = Date.now.timeIntervalSince1970 - before.updated >= NextTrainAttributes.ContentState.predictionLifetime
                 guard let refresh, !serverFollows.contains(id) || quiet, let state = try? await refresh(before), !Task.isCancelled else { continue }
-                await activity.update(ActivityContent(state: state, staleDate: state.staleDate(after: .now)))
+                await publish(state, to: activity)
             }
         }
+    }
+
+    /// Reuse the station board's fetch for an activity following the same ride and destination.
+    func updateFromBoard(_ board: TrainBoard, link: TrainBoardLink, destination: String?) async {
+        guard board.hasRoute else { return }
+        for activity in Activity<NextTrainAttributes>.activities {
+            let attributes = activity.attributes
+            guard let current = attributes.boardLink,
+                  current.id == link.id, current.follow.mode == link.follow.mode, current.alertID == link.alertID,
+                  AlertStore.shared.currentFollow(current.follow, for: attributes.key).destination == destination else { continue }
+            let state = TrainBoardProvider.state(board, keeping: activity.content.state, destination: destination)
+            await publish(state, to: activity)
+        }
+    }
+
+    private func publish(_ state: NextTrainAttributes.ContentState, to activity: Activity<NextTrainAttributes>) async {
+        guard state.updated > activity.content.state.updated else { return }
+        nonisolated(unsafe) let activity = activity
+        await activity.update(ActivityContent(state: state, staleDate: state.staleDate(after: .now)),
+                              timestamp: Date(timeIntervalSince1970: state.updated))
     }
 
     /// Fresh trains from TfL for one it can follow, for when nothing else keeps it up to date.

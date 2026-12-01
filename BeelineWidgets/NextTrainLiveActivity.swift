@@ -19,6 +19,7 @@ struct NextTrainLiveActivity: Widget {
             let now = Date.now
             let trains = state.upcoming(at: now)
             let next = trains.first { !$0.cancelled }
+            let outdated = context.isStale || state.hasOutdatedPredictions(at: now)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
@@ -35,7 +36,7 @@ struct NextTrainLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         if trains.isEmpty {
-                            Text(context.isStale ? "Open Beeline for the latest trains" : "No trains for now")
+                            Text(outdated ? "Open Beeline for the latest trains" : "No trains for now")
                                 .font(.subheadline).foregroundStyle(Palette.secondaryLabel)
                         } else {
                             ForEach(Array(trains.prefix(3).enumerated()), id: \.offset) { _, train in
