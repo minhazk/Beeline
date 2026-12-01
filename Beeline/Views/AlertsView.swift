@@ -433,7 +433,10 @@ private final class StrikeBoardStore {
         if !(manual && problem != nil), let lastAttempt, Date.now.timeIntervalSince(lastAttempt) < (manual || board == nil || problem != nil ? 65 : 600) { return }
         lastAttempt = .now
         loading = true
-        defer { loading = false }
+        defer {
+            loading = false
+            board?.checkingForecast = false
+        }
         do {
             let next = try await LondonStrikes.fetch(key: key) { early in
                 if self.board == nil || self.board?.checkingForecast == true { self.board = early }

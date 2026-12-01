@@ -23,6 +23,26 @@ struct LondonStrikeTests {
         #expect(StrikeCalendar.parse(changed)?.complete == false)
     }
 
+    @Test func scopesPublishedAdviceAndNamesOnlyExplicitlyAffectedTubeLines() throws {
+        let intro = "Trains will run on most lines, but disruption is expected across all Tube lines."
+        let html = month.replacingOccurrences(of: "<h2>Strike dates", with: "<p>" + intro + "</p><h2>Strike dates")
+        let second = month.replacingOccurrences(of: "Tube drivers", with: "Bus drivers")
+        let events = try #require(StrikeCalendar.parse(html + second)).events
+        let lines = ["Central", "Circle", "DLR"].map {
+            LondonStrikes.Line(id: $0.lowercased(), name: $0, modeName: $0 == "DLR" ? "dlr" : "tube", lineStatuses: [])
+        }
+        let now = try #require(Time.iso("2027-06-15T12:00:00Z"))
+        let board = LondonStrikes.board(current: lines, forecast: [], calendar: events, now: now, warnings: [])
+        let tube = try #require(board.events.first { $0.isTube })
+        #expect(tube.travelAdvice == [intro])
+        #expect(tube.lines == ["Central", "Circle"])
+        let bus = try #require(board.events.first { $0.mode == "bus" })
+        #expect(bus.lines.isEmpty && bus.travelAdvice.isEmpty)
+        var limited = tube
+        limited.travelAdvice = ["No disruption is expected across all Tube lines."]
+        #expect(!limited.coversAllTubeLines)
+    }
+
     @Test func withdrawalAfterTheDatesRemovesThePublishedPeriod() throws {
         let withdrawn = month.replacingOccurrences(of: "<h2>Likely impact</h2>", with: "<p>The strikes have been called off.</p><h2>Likely impact</h2>")
         let result = try #require(StrikeCalendar.parse(withdrawn))

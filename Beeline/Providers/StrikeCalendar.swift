@@ -43,6 +43,7 @@ enum StrikeCalendar {
             // The CMS sometimes wraps an entire list in a paragraph.
             content.replacingOccurrences(of: #"<p\s*>\s*(?=<[uo]l\b)"#, with: "", options: .regularExpression))
         var subject: String?
+        var introduction: [String] = []
         var dates = false
         var sawDates = false
         var clear = false
@@ -57,6 +58,9 @@ enum StrikeCalendar {
             if tag == "p" {
                 if words.range(of: #"\b(no (?:planned |upcoming |current |further )*strikes?|no strikes? (?:are )?(?:planned|announced))\b"#,
                                options: [.regularExpression, .caseInsensitive]) != nil { clear = true }
+                if subject != nil, !dates, !words.isEmpty, !introduction.contains(words) {
+                    introduction.append(words)
+                }
                 if let subject, let qualifier = captures(withdrawal, in: words).first?.first {
                     withdrawals[subject, default: []].append(qualifier)
                     if qualifier.isEmpty { clear = true }
@@ -64,14 +68,16 @@ enum StrikeCalendar {
             } else if tag == "h2" || tag.contains("format.h2") {
                 dates = words.caseInsensitiveCompare("Strike dates") == .orderedSame
                 if dates { sawDates = true }
-                else if LondonStrikes.isAction(words) { subject = words }
-                else { subject = nil }
+                else {
+                    subject = LondonStrikes.isAction(words) ? words : nil
+                    introduction = []
+                }
             } else if dates && tag == "li" {
                 guard let subject, let period = window(words) else { missed = true; continue }
                 let title = subject.replacingOccurrences(of: #"\bstrikes$"#, with: "strike", options: [.regularExpression, .caseInsensitive])
                 events.append(LondonStrike(id: "bulletin/\(subject)/\(period.lowerBound.timeIntervalSince1970)",
                                            title: title, mode: LondonStrikes.publishedMode(subject),
-                                           start: period.lowerBound, end: period.upperBound, publishedDate: true))
+                                           start: period.lowerBound, end: period.upperBound, travelAdvice: introduction, publishedDate: true))
             }
         }
         guard sawDates || clear else { return nil }
