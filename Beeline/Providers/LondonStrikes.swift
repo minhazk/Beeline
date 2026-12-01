@@ -9,8 +9,16 @@ struct LondonStrike: Identifiable, Sendable {
     var end: Date?
     var details: Set<String> = []
     var lines: Set<String> = []
+    var travelAdvice: [String] = []
     var publishedDate = false
     var datePending = false
+
+    var coversAllTubeLines: Bool {
+        isTube && travelAdvice.contains { paragraph in
+            paragraph.range(of: #"(?i)(?:^|[.!?]\s+|,\s*but\s+)disruption is expected across all tube lines[.!]?(?:$|\s)"#,
+                            options: .regularExpression) != nil
+        }
+    }
 
     var isTube: Bool { mode == "tube" }
 }
@@ -115,6 +123,10 @@ enum LondonStrikes {
     static func board(current: [Line], forecast: [Line], calendar: [LondonStrike], now: Date, warnings: [String]) -> LondonStrikeBoard {
         var entries = Dictionary(calendar.filter { ($0.end ?? .distantFuture) >= now }.map { ($0.id, $0) },
                                  uniquingKeysWith: { first, _ in first })
+        let tubeLines = current.filter { $0.modeName == "tube" }.map(\.name)
+        for event in calendar where event.coversAllTubeLines {
+            entries[event.id]?.lines.formUnion(tubeLines)
+        }
         let notices = notices(current, now: now, live: true) + notices(forecast, now: now, live: false)
         for notice in notices {
             let windows = calendar.filter { event in

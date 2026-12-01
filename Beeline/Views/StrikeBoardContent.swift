@@ -3,6 +3,7 @@ import SwiftUI
 struct StrikeBoardContent: View {
     let board: LondonStrikeBoard
     let problem: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private static var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -34,7 +35,6 @@ struct StrikeBoardContent: View {
             ForEach(board.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.orange)
             }
-            if board.checkingForecast { ProgressView("Checking planned strikes…").font(.footnote) }
             if !undated.isEmpty {
                 Section("Happening now") {
                     ForEach(undated) { event in row(event, showTitle: true) }
@@ -55,7 +55,14 @@ struct StrikeBoardContent: View {
             if !pending.isEmpty {
                 Section("Dates to confirm") { ForEach(pending) { event in row(event, showTitle: true) } }
             }
-            if board.events.isEmpty && !board.checkingForecast {
+            if board.checkingForecast {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("Checking planned strikes…").font(.footnote).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
+            } else if board.events.isEmpty {
                 Text(board.warnings.isEmpty && problem == nil ? "No strikes listed by TfL" : "No strikes in the available reports")
                     .foregroundStyle(.secondary)
             }
@@ -110,14 +117,36 @@ struct StrikeBoardContent: View {
     private func details(_ event: LondonStrike) -> some View {
         List {
             Section {
-                Label(event.title, systemImage: icon(event.mode)).font(.headline)
-                if let start = event.start { LabeledContent("Starts", value: Self.format(start, "EEE d MMM yyyy, HH:mm")) }
-                if let end = event.end { LabeledContent("Ends", value: Self.format(end, "EEE d MMM yyyy, HH:mm")) }
+                Text(event.title).font(.title2.bold())
+                if let start = event.start { LabeledContent("From", value: Self.format(start, "EEE d MMM yyyy, HH:mm")) }
+                if let end = event.end { LabeledContent("Until", value: Self.format(end, "EEE d MMM yyyy, HH:mm")) }
+                if event.start == nil { Text(event.datePending ? "Dates to be confirmed" : "Reported on live services") }
+            }
+            Section("Affected lines") {
+                if event.coversAllTubeLines { Text("All Tube lines").font(.headline) }
+                if !event.lines.isEmpty {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 240 : 132), alignment: .leading)],
+                              alignment: .leading, spacing: 10) {
+                        ForEach(event.lines.sorted(), id: \.self) { line in
+                            HStack(spacing: 7) {
+                                if event.isTube, let rgb = LineColors.color(line: line, mode: .tube) {
+                                    Circle().fill(Color(rgb)).overlay { Circle().strokeBorder(.secondary, lineWidth: 0.5) }.frame(width: 10, height: 10)
+                                }
+                                Text(line).font(.subheadline)
+                            }
+                        }
+                    }.padding(.vertical, 4)
+                } else if !event.coversAllTubeLines {
+                    Text("The available TfL reports don’t specify individual lines.").foregroundStyle(.secondary)
+                }
+            }
+            if !event.travelAdvice.isEmpty {
+                Section("Travel impact") {
+                    ForEach(event.travelAdvice, id: \.self) { Text($0).font(.subheadline) }
+                }
             }
             if !event.details.isEmpty {
-                Section("TfL reports") { ForEach(event.details.sorted(), id: \.self) { Text($0) } }
-            } else if !event.lines.isEmpty {
-                Section("Affected lines") { ForEach(event.lines.sorted(), id: \.self) { Text($0) } }
+                Section("Line reports") { ForEach(event.details.sorted(), id: \.self) { Text($0).font(.subheadline) } }
             }
             Link("TfL strike updates", destination: LondonStrikes.guidance)
         }
